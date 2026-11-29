@@ -9,7 +9,7 @@
 
 import { spawnSync } from 'node:child_process'
 
-export const LAYERMAP_MINIMUM = '0.1.48'
+export const LAYERMAP_MINIMUM = '0.1.58'
 
 /**
  * 插件不把命令放进 PATH 的地方怎么有 layermap 命令：Claude Code 把 LayerMap 插件的命令放进它跑命令的 PATH，

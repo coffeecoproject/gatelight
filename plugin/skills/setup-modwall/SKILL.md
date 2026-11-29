@@ -9,7 +9,7 @@ modwall 让 agent 默认按模块开发，越界由程序拦。它不自己解�
 
 ## 先确认两件事
 
-1. **LayerMap 的版本够**：`layermap --version` 要 0.1.48 以上。没有这个命令或版本太旧，请用户装或升级 LayerMap 插件（开新会话后生效）。没有它，`modwall check` 只能查按路径判断的那部分，结果一律不通过。
+1. **LayerMap 的版本够**：`layermap --version` 要 0.1.58 以上。没有这个命令或版本太旧，请用户装或升级 LayerMap 插件（开新会话后生效）。没有它，`modwall check` 只能查按路径判断的那部分，结果一律不通过。
 2. **接入了 testpace**：仓库根目录有 `testpace.json`，`testpace verify` 能过。没有就先用 `gatelight:setup` 接入：会话说明、改文件前的检查、合并前的把关都只管接入了 testpace 的仓库，没接的话只剩自己记得跑 `modwall check`。
    - 看 `testpace.json` 的 `ignore` 有没有盖住 `.modwall/`（比如写了 `.modwall/`、`.*/**`）。盖住的话，改配置不会重跑整组，放宽规则就绕过了合并门：从 `ignore` 里去掉它。
 
