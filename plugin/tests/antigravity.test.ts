@@ -158,7 +158,7 @@ describe('Antigravity 的 hook', () => {
     agy({ hookEventName: 'PreToolUse', conversationId: 'un', cwd: repo, toolCall: { name: 'write_file', args: { Path: join(repo, 'src', 'price.mjs'), Content: text } } })
     writeFileSync(join(repo, 'src', 'price.mjs'), text)
     commit(repo, '改价格')
-    assert.equal(testpace(repo, ['focused'], fakeLayermap({ files: [], tests: [], unmapped: [], incomplete: [] }).env).code, 0)
+    assert.equal(testpace(repo, ['focused'], fakeLayermap({ files: [], tests: [], unmapped: [], incomplete: [], runBy: { changed: [], truncated: false } }).env).code, 0)
     const blocked = agy(stop(repo, 'un'))
     assert.deepEqual(Object.keys(blocked ?? {}), ['decision', 'reason'])
     assert.equal(blocked?.decision, 'continue')
