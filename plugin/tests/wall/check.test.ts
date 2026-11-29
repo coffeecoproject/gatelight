@@ -124,7 +124,7 @@ describe('modwall check', () => {
     assert.doesNotMatch(r.out, /这次新建了/)
   })
 
-  test('入口新增导出列出来，不算违规；可能是项目自己的、没对上文件的 import 列为没检查到', () => {
+  test('入口新增导出列出来，不算违规；写相对路径、没对上文件的 import 列在"可能写错、放错的地方"，不拦', () => {
     const repo = sampleRepo()
     write(repo, 'src/modules/booking/internal/cancel.ts', 'export function cancel(): boolean {\n  return true\n}\n')
     write(repo, 'src/modules/booking/index.ts', "export { createBooking, price } from './internal/create.ts'\nexport { cancel } from './internal/cancel.ts'\n")
@@ -132,10 +132,22 @@ describe('modwall check', () => {
     const r = modwall(repo, ['check'])
     assert.equal(r.code, 0, r.out)
     assert.match(r.out, /booking 的入口 src\/modules\/booking\/index\.ts:2 新增引用 src\/modules\/booking\/internal\/cancel\.ts/)
-    assert.match(r.out, /没检查到.*\n {2}· src\/modules\/billing\/index\.ts:1 的 import "\.\/style\.css"/)
+    assert.match(r.out, /可能写错、放错的地方（不拦，是错的就改）：\n {2}· src\/modules\/billing\/index\.ts:1 的 import "\.\/style\.css"：没对上项目里的文件/)
   })
 
-  test('import 非代码文件：相对路径指向存在的文件的按目标位置判（别的模块的样式报 R1，成环也算），不再列为没检查到', () => {
+  test('写别名、没对上文件的 import（LayerMap 没看全的）不进 check 的输出，记进日志的 blindSpots；日志的 suspects 是输出里那段的条数', () => {
+    const repo = sampleRepo()
+    write(repo, 'src/modules/billing/index.ts', "import { tax } from '@app/shared/tax.ts'\nimport { fee } from './gone.ts'\n\nexport function charge(amount: number): number {\n  return amount + tax + fee\n}\n")
+    const r = modwall(repo, ['check'])
+    assert.equal(r.code, 0, r.out)
+    assert.match(r.out, /可能写错、放错的地方（不拦，是错的就改）：\n {2}· src\/modules\/billing\/index\.ts:2 的 import "\.\/gone\.ts"：没对上项目里的文件/)
+    assert.doesNotMatch(r.out, /@app/)
+    const log = lastLog(repo)
+    assert.equal(log.suspects, 1)
+    assert.deepEqual(log.blindSpots, ['src/modules/billing/index.ts:1 的 import "@app/shared/tax.ts"（SYMBOL_NOT_RESOLVED）'])
+  })
+
+  test('import 非代码文件：相对路径指向存在的文件的按目标位置判（别的模块的样式报 R1，成环也算），不列在"可能写错、放错的地方"', () => {
     const repo = sampleRepo(dir => {
       write(dir, 'src/modules/booking/theme.css', '.a {}\n')
       write(dir, 'src/shared/base.css', '.b {}\n')
@@ -148,10 +160,10 @@ describe('modwall check', () => {
     assert.match(r.out, /R1 绕过入口（2 处）\n {2}✗ src\/modules\/billing\/index\.ts:1（billing 模块）import 了 booking 模块的内部文件 src\/modules\/booking\/theme\.css\n {4}改法：样式不能经入口导出：几个模块都用的样式，搬进共享层/)
     assert.match(r.out, /✗ src\/modules\/booking\/index\.ts:1（booking 模块）import 了 billing 模块的内部文件 src\/modules\/billing\/logo\.png\n {4}改法：改成从 billing 的入口 src\/modules\/billing\/index\.ts 引用/)
     assert.match(r.out, /R2 模块之间成环（1 处）\n {2}✗ billing → booking → billing/)
-    assert.doesNotMatch(r.out, /没检查到|base\.css/)
+    assert.doesNotMatch(r.out, /可能写错、放错的地方|base\.css|theme\.css"|logo\.png"/)
   })
 
-  test('只改了不是代码的文件（modwall 自己的配置、testpace.json）：不列为没检查到', () => {
+  test('只改了不是代码的文件（modwall 自己的配置、testpace.json）：输出里没有"可能写错、放错的地方"，也不提这些文件', () => {
     const repo = sampleRepo()
     const file = join(repo, '.modwall/config.json')
     const config = JSON.parse(readFileSync(file, 'utf8'))
@@ -160,7 +172,7 @@ describe('modwall check', () => {
     write(repo, 'testpace.json', '{"fast":"true","files":"true","full":"true","tests":["tests/**"]}\n')
     const r = modwall(repo, ['check'])
     assert.equal(r.code, 0, r.out)
-    assert.doesNotMatch(r.out, /没检查到|\.modwall\/config\.json|testpace\.json/)
+    assert.doesNotMatch(r.out, /可能写错、放错的地方|\.modwall\/config\.json|testpace\.json/)
   })
 
   test('正式代码引用测试文件：报 R3', () => {
