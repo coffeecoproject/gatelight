@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, test } from 'node:test'
+import { LAYERMAP_MINIMUM } from '../../src/base/layermap.ts'
 import { fakeLayermap, modwall, sampleRepo, sh, tempDir, withoutLayermap, write } from './helpers.ts'
 
 /** 示例项目里 billing 入口和装配层原来的内容。 */
@@ -334,17 +335,18 @@ describe('modwall check', () => {
   })
 
   test('没装 LayerMap、或版本太旧：不通过并说明要装或升级；按路径判断的 R5 照查', () => {
+    const MINIMUM = LAYERMAP_MINIMUM.replaceAll('.', '\\.')
     const repo = sampleRepo()
     write(repo, 'src/loose.ts', 'export const loose = 1\n')
     const missing = modwall(repo, ['check'], withoutLayermap())
     assert.equal(missing.code, 2, missing.out)
-    assert.match(missing.out, /没找到 layermap 命令.*0\.1\.48 以上/)
+    assert.match(missing.out, new RegExp(`没找到 layermap 命令.*${MINIMUM} 以上`))
     assert.match(missing.out, /✗ src\/loose\.ts 没有归属/)
 
     // 0.1.47 及以前没有 imports 命令：和真的一样，用法打在 stderr，stdout 是空的，退出码 1
     const old = modwall(repo, ['check'], fakeLayermap('printf "LayerMap — a layered map of a codebase for coding agents.\\n\\nUsage:\\n  layermap check\\n" >&2; exit 1'))
     assert.equal(old.code, 2, old.out)
-    assert.match(old.out, /layermap 版本太旧，要 0\.1\.48 以上/)
+    assert.match(old.out, new RegExp(`layermap 版本太旧，要 ${MINIMUM} 以上`))
     // 输出缺字段也当版本太旧，不当成没有违规
     const partial = modwall(repo, ['check'], fakeLayermap('echo \'{"imports":[]}\''))
     assert.equal(partial.code, 2, partial.out)
