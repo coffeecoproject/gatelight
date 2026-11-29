@@ -1,4 +1,4 @@
-// 检查整个项目：配置、R1–R5、R6 里迁移文件和模块代码切身份那部分、放宽项是否经用户同意；R4 和入口新增导出只提示；LayerMap 没看全的地方照列。
+// 检查整个项目：配置、R1–R5、R6 里迁移文件和模块代码切身份那部分、放宽项是否经用户同意；R4 和入口新增导出只提示；可能写错、放错的引用和 .sql 照列；LayerMap 没看全的地方只记日志。
 // modwall check 和 modwall status 共用。没有 LayerMap 时只剩按路径判断的 R5、读迁移文件的 R6 和配置保护，检查不通过。
 // 放宽项用户同意过没有问底座（base/confirm.ts）：这里只交条目，不弹窗、不存同意记录。
 
@@ -20,13 +20,14 @@ import { statements } from './sql.ts'
 import {
   BLOCKING_RULES,
   behaviorHints,
+  blindSpots,
+  brokenImports,
   entryExports,
   existingChangeHints,
   type MigrationAlter,
   type Hint,
   importViolations,
   RULE_NAMES,
-  uncheckedItems,
   unownedFiles,
   type Violation,
   withAssets,
@@ -50,7 +51,10 @@ export interface Report {
   removed: boolean
   behavior: Hint[]
   entryExports: Hint[]
-  unchecked: string[]
+  /** 可能写错、放错的地方：没对上文件的引用、迁移目录以外的 .sql。不拦。 */
+  suspects: string[]
+  /** LayerMap 没看全的地方：只进日志。 */
+  blindSpots: string[]
   layout?: Layout
 }
 
@@ -90,7 +94,7 @@ export function looseningOf(project: Project, repo: Repo): { loosening: Loosenin
 }
 
 export function analyze(project: Project, repo: Repo): Report {
-  const report: Report = { configProblems: [], overlapping: false, violations: [], loosening: [], removed: false, behavior: [], entryExports: [], unchecked: [] }
+  const report: Report = { configProblems: [], overlapping: false, violations: [], loosening: [], removed: false, behavior: [], entryExports: [], suspects: [], blindSpots: [] }
   const prepared = prepare(project)
   if ('problems' in prepared) {
     report.configProblems = prepared.problems
@@ -135,8 +139,9 @@ export function analyze(project: Project, repo: Repo): Report {
       report.changesProblem = changed.problem
     }
   }
-  report.unchecked = [
-    ...uncheckedItems(layout, facts, changes),
+  report.blindSpots = blindSpots(layout, facts, changes)
+  report.suspects = [
+    ...(facts ? brokenImports(layout, facts) : []),
     ...miniprogram.unresolved.map(text => `${text}：小程序的引用没对上项目里的文件`),
     ...unreadSql(layout.databases, project.files, path => layout.owner(path)).map(path => `${path}：不在迁移目录里，R6 只查它有没有切身份（应用自己的查询文件可以不管；是迁移的话放进迁移目录）`),
   ]
@@ -238,9 +243,9 @@ export function formatReport(report: Report): string {
     hints.push('这次给模块的入口新增了导出（不算违规，留作试点数据；不要为了过 R1 把内部的东西全从入口导出）：')
     hints.push(...list(report.entryExports, hint => [`  · ${hint.where}`]))
   }
-  if (report.unchecked.length) {
-    hints.push('没检查到（LayerMap 标明没看全的地方，不拦）：')
-    hints.push(...list(report.unchecked, text => [`  · ${text}`]))
+  if (report.suspects.length) {
+    hints.push('可能写错、放错的地方（不拦，是错的就改）：')
+    hints.push(...list(report.suspects, text => [`  · ${text}`]))
   }
   if (hints.length) lines.push('', '提示：', ...hints)
   return lines.join('\n')
@@ -272,7 +277,8 @@ export function logCheck(store: Store, project: Project, report: Report): void {
     unconfirmed: report.loosening.filter(item => !item.confirmed).length,
     behaviorHints: report.behavior.map(hint => hint.where),
     entryExports: report.entryExports.length,
-    unchecked: report.unchecked.length,
+    suspects: report.suspects.length,
+    blindSpots: report.blindSpots,
   }
   writeFileSync(store.logPath('modwall-check'), `${JSON.stringify(entry, null, 1)}\n`)
 }

@@ -3,7 +3,7 @@ import { describe, test } from 'node:test'
 import { type Config, parseConfig } from '../../src/wall/config.ts'
 import type { ChangeFacts, ImportFact, ProjectImports } from '../../src/wall/layermap.ts'
 import { Layout } from '../../src/wall/layout.ts'
-import { behaviorHints, entryExports, existingChangeHints, importViolations, type MigrationAlter, uncheckedItems, unownedFiles, withAssets } from '../../src/wall/rules.ts'
+import { behaviorHints, blindSpots, brokenImports, entryExports, existingChangeHints, importViolations, type MigrationAlter, unownedFiles, withAssets } from '../../src/wall/rules.ts'
 
 const FILES = [
   'src/main.ts',
@@ -322,11 +322,12 @@ describe('入口新增导出和没检查到的地方（只列出来）', () => {
     assert.deepEqual(hints.map(hint => hint.where), ['booking 的入口 src/modules/booking/index.ts:2 新增引用 src/modules/booking/internal/create.ts'])
   })
 
-  test('可能是项目自己的、没对上文件的 import 照列，相对路径的在前；外部包、outside 里的不列；LayerMap 没看全的地方照列，不跟的改动文件只列代码文件', () => {
+  test('写相对路径、没对上文件的 import 算可能写错的；别名的、LayerMap 地图里没有的、外部包、outside 里的不算。LayerMap 没看全的地方只记日志，不跟的改动文件只记代码文件', () => {
     const unresolved = [
       { from: 'src/main.ts', line: 1, specifier: '@app/x', reason: 'SYMBOL_NOT_RESOLVED', possiblyOwn: true },
       { from: 'src/main.ts', line: 2, specifier: './style.css', reason: 'SYMBOL_NOT_RESOLVED', possiblyOwn: true },
       { from: 'src/main.ts', line: 3, specifier: 'react', reason: 'OUTSIDE_SOURCE_CONTEXT', possiblyOwn: false },
+      { from: 'src/main.ts', line: 4, specifier: './shared/money.ts', reason: 'SOURCE_DECLARATION_UNMAPPED', possiblyOwn: true },
       { from: 'scripts/seed.ts', line: 1, specifier: './gone', reason: 'SYMBOL_NOT_RESOLVED', possiblyOwn: true },
     ]
     const unmapped = [
@@ -336,10 +337,11 @@ describe('入口新增导出和没检查到的地方（只列出来）', () => {
       { path: 'testpace.json', kind: 'unanalyzed file' },
       { path: '.modwall/config.json', kind: 'unanalyzed file' },
     ]
-    const items = uncheckedItems(layout(), { imports: [], unresolved }, changes({ incomplete: ['search cut by the deadline'], unmapped, edgesTruncated: true }))
-    assert.deepEqual(items, [
-      'src/main.ts:2 的 import "./style.css"：路径或别名没对上文件，也可能是样式文件或没装的包',
-      'src/main.ts:1 的 import "@app/x"：路径或别名没对上文件，也可能是样式文件或没装的包',
+    const facts = { imports: [], unresolved }
+    assert.deepEqual(brokenImports(layout(), facts), ['src/main.ts:2 的 import "./style.css"：没对上项目里的文件'])
+    assert.deepEqual(blindSpots(layout(), facts, changes({ incomplete: ['search cut by the deadline'], unmapped, edgesTruncated: true })), [
+      'src/main.ts:1 的 import "@app/x"（SYMBOL_NOT_RESOLVED）',
+      'src/main.ts:4 的 import "./shared/money.ts"（SOURCE_DECLARATION_UNMAPPED）',
       '检查没做完：search cut by the deadline',
       'LayerMap 不跟的改动文件：db/migrations/001_init.ts（migration）',
       '这次改动的声明超过 LayerMap 跟踪的上限（200 个），R4 的提示可能不全',
