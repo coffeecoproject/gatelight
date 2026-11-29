@@ -24,8 +24,11 @@ export type HookEvent = Session &
     | { kind: 'command'; command: string }
     /** 一条命令执行完了。放到后台的，agent 这时还没看到它的输出。 */
     | { kind: 'ran'; command: string; background: boolean }
-    /** 要结束这一轮。busy：会话放到后台的 agent（子代理、workflow、队友）还在干活，这一轮结束不是活干完了，它们干完会再叫醒会话。 */
-    | { kind: 'stop'; busy?: boolean }
+    /**
+     * 要结束这一轮。busy：会话放到后台的 agent（子代理、workflow、队友）还在干活，这一轮结束不是活干完了，它们干完会再叫醒会话。
+     * shells：会话放到 Claude Code 后台的命令还有没结束的，命令结束时 Claude Code 也会叫醒会话。
+     */
+    | { kind: 'stop'; busy?: boolean; shells?: boolean }
     /**
      * 要调 gatelight 自己的 MCP 服务（src/mcp.ts，只有确认工具 confirm_with_user）：text 是要给用户看的原文（调用里填的，没填是 undefined）。
      * 只有工具自己不能保证每次弹窗的 agent 才读出这种事件（Antigravity）；Claude Code 靠工具自己的标记弹窗，不经过 hook。
@@ -119,8 +122,10 @@ export const CLAUDE_HOOKS: HookFormat = {
     const event = input.hook_event_name
     if (event === 'SessionStart') return { ...session, kind: 'start' }
     if (event === 'Stop') {
-      const busy = Array.isArray(input.background_tasks) && input.background_tasks.some(task => WORKING_TASKS.has(task?.type as string))
-      return { ...session, kind: 'stop', ...(busy ? { busy } : {}) }
+      const tasks = Array.isArray(input.background_tasks) ? input.background_tasks : []
+      const busy = tasks.some(task => WORKING_TASKS.has(task?.type as string))
+      const shells = tasks.some(task => task?.type === 'shell')
+      return { ...session, kind: 'stop', ...(busy ? { busy } : {}), ...(shells ? { shells } : {}) }
     }
     const tool = input.tool_name ?? ''
     if (event === 'PreToolUse' && EDIT_TOOLS.has(tool)) {

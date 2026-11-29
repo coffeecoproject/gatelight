@@ -655,6 +655,74 @@ describe('停止门', () => {
     }
   })
 
+  // Claude Code 里 testpace full 这条命令跑完（或放到后台）时发的 PostToolUse
+  const ranFull = (repo: string, session: string, command: string, input: Record<string, unknown> = {}, response: unknown = {}): unknown =>
+    handle({ hook_event_name: 'PostToolUse', session_id: session, cwd: repo, tool_name: 'Bash', tool_input: { command, ...input }, tool_response: response }, Date.now(), 'claude')
+  // Claude Code 的 Stop 带着这时还在的后台任务；先清掉拦过的记录，看这时拦不拦
+  const stopWithTasks = (repo: string, session: string, types: string[]): Output => {
+    const store = new Store(join(repo, '.git'))
+    store.saveSession(session, { ...store.session(session, Date.now()), blocked: [], blockedActs: {} })
+    return handle({ hook_event_name: 'Stop', session_id: session, cwd: repo, background_tasks: types.map(type => ({ type })) }, Date.now(), 'claude') as Output
+  }
+
+  test('会话把 testpace full 放到 Claude Code 后台、那条后台命令还在：整组还在跑也不拦，改了代码没跑 focused 也先不问；后台命令已经不在了照拦整组还在跑', () => {
+    const repo = sampleRepo()
+    const root = sh(repo, 'git rev-parse --show-toplevel').trim()
+    const store = new Store(join(repo, '.git'))
+    // 放到后台的两种：agent 要的 run_in_background，Claude Code 自己转到后台（tool_response 里有后台任务号）
+    const ways: Array<[string, Record<string, unknown>, unknown]> = [
+      ['bg-in', { run_in_background: true }, {}],
+      ['bg-task', {}, { backgroundTaskId: 'task1' }],
+    ]
+    for (const [session, input, response] of ways) {
+      handle({ hook_event_name: 'SessionStart', session_id: session, cwd: repo }, Date.now(), 'claude')
+      edit(repo, session, `// ${session} 改的\n`)
+      ranFull(repo, session, 'testpace full > /tmp/full.log 2>&1', input, response)
+      assert.equal(store.claim({ id: `r-${session}`, kind: 'full', pid: process.pid, worktree: root, tree: 't', startedAt: Date.now(), session, log: '/dev/null' }), undefined)
+      try {
+        assert.equal(stopWithTasks(repo, session, ['shell']), undefined, session)
+        // 命令里自己又 & 到后台、或后台命令先退出了：整组结束时没人叫醒会话
+        assert.match(stopWithTasks(repo, session, [])?.reason ?? '', /^这个工作区的整组还在跑（开始于 .+，已 \d+秒）/, session)
+        assert.match(stopWithTasks(repo, session, ['monitor'])?.reason ?? '', /^这个工作区的整组还在跑/, `${session}：只有监视器不算`)
+      } finally {
+        store.release(root, `r-${session}`)
+      }
+    }
+  })
+
+  test('最近一次在前台起整组的（比如 nohup testpace full &）、等着用别人整组结果的会话：Stop 时有别的后台命令也照拦整组还在跑', () => {
+    const repo = sampleRepo()
+    const root = sh(repo, 'git rev-parse --show-toplevel').trim()
+    const store = new Store(join(repo, '.git'))
+    handle({ hook_event_name: 'SessionStart', session_id: 'fg', cwd: repo }, Date.now(), 'claude')
+    ranFull(repo, 'fg', 'testpace full', { run_in_background: true })
+    ranFull(repo, 'fg', 'nohup testpace full > /tmp/full.log 2>&1 &')
+    assert.equal(store.claim({ id: 'r1', kind: 'full', pid: process.pid, worktree: root, tree: 't', startedAt: Date.now(), session: 'fg', log: '/dev/null' }), undefined)
+    try {
+      // 后台的是开发服务这类别的命令，整组结束时不会叫醒会话
+      assert.match(stopWithTasks(repo, 'fg', ['shell'])?.reason ?? '', /^这个工作区的整组还在跑/)
+
+      // 等别人整组的会话：它那条 testpace full 发现已经在跑就退出了（退出码 3），放在后台也不会等到整组结束
+      handle({ hook_event_name: 'SessionStart', session_id: 'wt', cwd: repo }, Date.now(), 'claude')
+      assert.equal(testpace(repo, ['full'], { ...ENV, CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 'wt' }).code, 3)
+      ranFull(repo, 'wt', 'testpace full', { run_in_background: true })
+      assert.match(stopWithTasks(repo, 'wt', ['shell'])?.reason ?? '', /^这个工作区的整组还在跑/)
+    } finally {
+      store.release(root, 'r1')
+    }
+  })
+
+  test('放到 Claude Code 后台的整组跑完、会话还没看结果：后台命令还在也拦一次', () => {
+    const repo = sampleRepo()
+    handle({ hook_event_name: 'SessionStart', session_id: 'bg-done', cwd: repo }, Date.now(), 'claude')
+    ranFull(repo, 'bg-done', 'testpace full', { run_in_background: true })
+    assert.equal(fullIn(repo, 'bg-done'), 0)
+    const stopShell = (): Output =>
+      handle({ hook_event_name: 'Stop', session_id: 'bg-done', cwd: repo, background_tasks: [{ type: 'shell' }] }, Date.now(), 'claude') as Output
+    assert.match(stopShell()?.reason ?? '', /^这个会话跑的整组已经结束（通过），还没看结果/)
+    assert.equal(stopShell(), undefined, '同一次整组只拦一次')
+  })
+
   test('等着用别人整组结果的会话：跑完还没看结果时也拦', () => {
     const repo = sampleRepo()
     const root = sh(repo, 'git rev-parse --show-toplevel').trim()

@@ -3,6 +3,7 @@
 // 还没有 modwall check 的通过记录），每件也拦一次，要紧的同时直接给用户看一行；
 // 只问会话干活的工作区（所在目录的、用改文件的工具改过的），只在命令里 cd 进去看过的别人的工作区不问；
 // 会话在那里没动过手的不问，拦过一项之后没再动手的同一项不再拦（SessionState.acted）；放到后台的 agent 还在干活时不问。
+// 整组是会话自己放到 Claude Code 后台的、那条后台命令还在时也不拦：整组结束时 Claude Code 会叫醒会话，那时再问。
 // 每次整组只拦一次（还在跑时一次、跑完没看结果时一次），拦过的记在会话状态里，不靠 agent 给的 stop_hook_active：
 // 有的 agent 不给或总是 false，靠它会反复拦。
 // 谁起的整组看记录里的会话号（testpace full 从命令环境里 agent 的会话号记下，见 agent.ts）；
@@ -24,6 +25,8 @@ export interface StopInput {
   named?: boolean
   /** 会话放到后台的 agent 还在干活。 */
   busy?: boolean
+  /** 会话放到 Claude Code 后台的命令还有没结束的。 */
+  shells?: boolean
   now: number
 }
 
@@ -51,7 +54,10 @@ export function stopCheck(input: StopInput): StopResult {
     .readRuns()
     .filter(ours)
     .sort((a, b) => b.startedAt - a.startedAt)[0]
-  if (running && !blocked.includes(`running:${running.id}`)) {
+  // 会话自己最近一次起整组是放到 Claude Code 后台的、后台命令还没结束：整组结束时 Claude Code 会叫醒会话，那时再问。
+  // 拦下来它只能循环查进程干等，还会把同一台机器上别的会话的整组也等进去
+  const wakes = running?.session === input.sessionId && input.shells === true && session.background?.[repo.root] === true
+  if (running && !wakes && !blocked.includes(`running:${running.id}`)) {
     blocked.push(`running:${running.id}`)
     result.block = `${place}的整组还在跑（开始于 ${when(running.startedAt)}，已 ${duration(input.now - running.startedAt)}）。结论要等整组结果：等它结束后跑 testpace status 看结果，再收尾。`
   } else if (!running && last && last.startedAt + last.durationMs > (session.read?.[repo.root] ?? 0) && !blocked.includes(`unread:${last.id}`)) {
@@ -64,7 +70,8 @@ export function stopCheck(input: StopInput): StopResult {
   // 各模块在这个会话里还没处理完的事（比如改了代码还没有 modwall check 的通过记录）：每件拦一次，免得一句带过。
   // 只问这个会话干活的工作区（会话所在目录的、用改文件的工具改过的，见 SessionState.worked）：只 cd 进去看过的，那里后来的改动是别的会话的
   // 放到后台的 agent 还在干活时不问：内容还会变，每轮结束都拦一次只会空跑；它们干完会叫醒会话，那时再问
-  const works = input.busy !== true && (input.named !== true || session.worked?.includes(repo.root) === true)
+  // 等着被整组叫醒时同样不问
+  const works = input.busy !== true && !wakes && (input.named !== true || session.worked?.includes(repo.root) === true)
   // 起点只说"这之后变了"，不说是谁变的：同一个工作区里别的会话、用户自己改的也算进去。会话在这里没动过手，变化就不是它的；
   // 拦过一项、之后没再动手（只跑了检查），后来的变化也不是它的，同一项不再拦
   const acts = session.acted?.[repo.root] ?? 0
