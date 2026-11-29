@@ -119,9 +119,9 @@ function databaseLines(scheme: Scheme): string[] {
 function singleRules(scheme: Scheme): string[] {
   const app = scheme.apps[0] as App
   return [
-    `- 模块根目录：${or(app.roots)}，下面每个子目录是一个模块。新功能默认在模块根目录下新建一个模块目录，不用登记、不用问人。`,
+    `- 模块根目录：${or(app.roots)}，下面每个子目录是一个模块。新功能放进它所属的业务模块；新的业务领域（有自己的数据、规则和生命周期）才在模块根目录下新建一个模块目录，不用登记、不用问人，拿不准就放进已有的模块。`,
     `- 要别的模块的能力，只从它的入口（模块目录下第一层的 ${app.entry.join('、')}）引用；入口里没有，就在对方入口新增导出，作为单独的一小步。`,
-    '- 不给别的模块的已有函数加分支：为新功能在对方新增一个函数。不在别的模块的名单、类型、常量、映射表、数据库约束里写上新功能的名字：改成对方收一个值，或由装配层接进来。模块之间不能成环。',
+    '- 不给别的模块的已有函数加分支：为新功能在对方新增一个函数。不在别的模块的名单、类型、常量、映射表、数据库约束里写上新功能的名字：改成对方收一个值，或由装配层接进来。模块之间不能成环：几个模块配合完成的流程放进一个从各模块入口调用它们、别人不反过来用的流程模块。',
     `- 共享层（${or(app.shared)}）只放真正通用的东西，不能引用模块和装配层；装配层（${or(app.app)}）把各模块接起来，别人不能引用它。正式代码不引用 outside（${or(scheme.outside)}）和测试文件。`,
     ...databaseLines(scheme),
     ...CHECK_LINES,
@@ -133,9 +133,9 @@ function groupedRules(scheme: Scheme): string[] {
   const each = (part: (app: App) => string): string => scheme.apps.map(app => `${app.name}：${part(app)}`).join('；')
   return [
     `- 这个仓库有 ${scheme.apps.length} 个应用（${scheme.apps.map(app => app.name).join('、')}），每个应用各有一套模块，模块名只在应用内唯一，写成 应用名/模块名。应用之间不能引用代码（引用对方的模块、共享层、装配层都不行）：几个应用共用的代码放进外面一层的共享层（${or(scheme.shared)}），它不能引用任何应用的代码；应用之间通过接口打交道。`,
-    `- 模块根目录（${each(app => or(app.roots))}），下面每个子目录是一个模块。新功能默认在所在应用的模块根目录下新建一个模块目录，不用登记、不用问人。`,
+    `- 模块根目录（${each(app => or(app.roots))}），下面每个子目录是一个模块。新功能放进所在应用里它所属的业务模块；新的业务领域（有自己的数据、规则和生命周期）才在这个应用的模块根目录下新建一个模块目录，不用登记、不用问人，拿不准就放进已有的模块。`,
     `- 要同一个应用里别的模块的能力，只从它的入口（模块目录下第一层的文件，${each(app => or(app.entry))}）引用；入口里没有，就在对方入口新增导出，作为单独的一小步。`,
-    '- 不给别的模块的已有函数加分支：为新功能在对方新增一个函数。不在别的模块的名单、类型、常量、映射表、数据库约束里写上新功能的名字：改成对方收一个值，或由装配层接进来。同一个应用里的模块之间不能成环。',
+    '- 不给别的模块的已有函数加分支：为新功能在对方新增一个函数。不在别的模块的名单、类型、常量、映射表、数据库约束里写上新功能的名字：改成对方收一个值，或由装配层接进来。同一个应用里的模块之间不能成环：几个模块配合完成的流程放进一个从各模块入口调用它们、别人不反过来用的流程模块。',
     `- 每个应用的共享层（${each(app => or(app.shared))}）只放这个应用里真正通用的东西，不能引用模块和装配层；装配层（${each(app => or(app.app))}）把这个应用的各模块接起来，别人不能引用它。正式代码不引用 outside（${or(scheme.outside)}）和测试文件。`,
     ...databaseLines(scheme),
     ...CHECK_LINES,
@@ -193,6 +193,6 @@ export function beforeEdit(repo: Repo, path: string, text?: string): string | un
   // 有归属的：再看要写进去的新文字里有没有绕过入口引用别的模块的内部文件（edit.ts）
   if (owner.kind !== 'none') return text === undefined ? undefined : entryBypass(scheme, path, owner, text)
   const { where, fix } = unownedText(scheme, path, owner)
-  const reason = owner.unread ? fix : `代码文件要${fix}新功能默认在${scheme.grouped ? '所在应用的' : ''}模块根目录下新建一个模块目录，不用登记。`
+  const reason = owner.unread ? fix : `代码文件要${fix}新功能放进它所属的模块目录；新的业务领域才在${scheme.grouped ? '所在应用的' : ''}模块根目录下新建一个模块目录，不用登记。`
   return `modwall（R5 文件没有归属）：${where}。${reason}`
 }

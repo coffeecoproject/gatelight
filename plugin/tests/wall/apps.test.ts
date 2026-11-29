@@ -421,14 +421,14 @@ describe('modwall check、status 和钩子（有几个应用时）', () => {
     const edit = (path: string): string | undefined =>
       hook(repo, 'PreToolUse', { tool_name: 'Write', tool_input: { file_path: join(repo, path) } })?.hookSpecificOutput.permissionDecisionReason
     assert.match(edit('services/api/src/modules/helper.ts') as string, /直接放在 api 应用的模块根目录 services\/api\/src\/modules 下.*放进 api 应用的某个模块.*在 apps\.api\.app 里写到这个文件/)
-    assert.match(edit('apps/admin/src/legacy.ts') as string, /没有归属。代码文件要放进它所在应用的模块、共享层或装配层：admin 应用的.*；api 应用的.*新功能默认在所在应用的模块根目录下新建一个模块目录/)
+    assert.match(edit('apps/admin/src/legacy.ts') as string, /没有归属。代码文件要放进它所在应用的模块、共享层或装配层：admin 应用的.*；api 应用的.*新功能放进它所属的模块目录；新的业务领域才在所在应用的模块根目录下新建一个模块目录/)
     assert.equal(edit('services/api/src/modules/orders/index.ts'), undefined)
     assert.equal(edit('packages/common/date.ts'), undefined)
   })
 
   test('会话开始说明：不在同一个应用里别的模块的名单、类型、常量、映射表、数据库约束里写上新功能的名字', () => {
     const text = hook(appsRepo(), 'SessionStart')?.hookSpecificOutput.additionalContext as string
-    assert.match(text, /不给别的模块的已有函数加分支：为新功能在对方新增一个函数。不在别的模块的名单、类型、常量、映射表、数据库约束里写上新功能的名字：改成对方收一个值，或由装配层接进来。同一个应用里的模块之间不能成环。/)
+    assert.match(text, /不给别的模块的已有函数加分支：为新功能在对方新增一个函数。不在别的模块的名单、类型、常量、映射表、数据库约束里写上新功能的名字：改成对方收一个值，或由装配层接进来。同一个应用里的模块之间不能成环：几个模块配合完成的流程放进一个从各模块入口调用它们、别人不反过来用的流程模块。/)
   })
 
   test('单应用的写法换成按应用分组：整份配置要用户确认一次', () => {

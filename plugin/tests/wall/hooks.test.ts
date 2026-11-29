@@ -41,7 +41,7 @@ describe('会话开始', () => {
     const repo = sampleRepo()
     const text = hook(repo, 'SessionStart')?.hookSpecificOutput.additionalContext as string
     assert.match(text, /模块边界以 modwall 为准/)
-    assert.match(text, /新功能默认在模块根目录下新建一个模块目录/)
+    assert.match(text, /新功能放进它所属的业务模块；新的业务领域（有自己的数据、规则和生命周期）才在模块根目录下新建一个模块目录，不用登记、不用问人，拿不准就放进已有的模块。/)
     assert.match(text, /只从它的入口（模块目录下第一层的 index\.ts、index\.tsx、index\.js、__init__\.py）引用/)
     assert.match(text, /- booking（src\/modules\/booking）：负责预订：创建预订、算预订价。不管收款，收款归 billing。/)
     // frontmatter（module-gates 的写法）不注入
@@ -51,7 +51,7 @@ describe('会话开始', () => {
 
   test('说明不在别的模块的名单、类型、常量、映射表、数据库约束里写上新功能的名字，改成对方收一个值或由装配层接进来', () => {
     const text = hook(sampleRepo(), 'SessionStart')?.hookSpecificOutput.additionalContext as string
-    assert.match(text, /不给别的模块的已有函数加分支：为新功能在对方新增一个函数。不在别的模块的名单、类型、常量、映射表、数据库约束里写上新功能的名字：改成对方收一个值，或由装配层接进来。模块之间不能成环。/)
+    assert.match(text, /不给别的模块的已有函数加分支：为新功能在对方新增一个函数。不在别的模块的名单、类型、常量、映射表、数据库约束里写上新功能的名字：改成对方收一个值，或由装配层接进来。模块之间不能成环：几个模块配合完成的流程放进一个从各模块入口调用它们、别人不反过来用的流程模块。/)
   })
 
   test('写了 database：加上数据库按模块分 schema 的约定；没写不提', () => {
