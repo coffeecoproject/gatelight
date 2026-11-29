@@ -1158,6 +1158,18 @@ describe('停止门：只为会话自己干的活拦', () => {
     assert.match(stop(other, 'home-1')?.reason ?? '', new RegExp(`^这个会话在 ${otherRoot} 改了代码，当前内容还没跑过 testpace focused`), '用改文件的工具改过的工作区照拦')
   })
 
+  test('Codex 的 apply_patch 也算改文件：会话在自己的目录里，用补丁改了别的工作区，收尾时为那边拦', () => {
+    const { home, other, otherRoot } = twoWorktrees()
+    handle({ hook_event_name: 'SessionStart', session_id: 'cx', cwd: home }, Date.now(), 'codex')
+    // 补丁里的路径相对会话所在目录，也可以写绝对路径；一段补丁里可以有几个文件
+    const patch = ['*** Begin Patch', '*** Add File: notes.md', '+说明', `*** Update File: ${join(other, 'src/price.mjs')}`, '@@', '+// 改过', '*** End Patch', ''].join('\n')
+    assert.equal(handle({ hook_event_name: 'PreToolUse', session_id: 'cx', cwd: home, tool_name: 'apply_patch', tool_input: { command: patch } }, Date.now(), 'codex'), undefined)
+    change(other)
+    const out = handle({ hook_event_name: 'Stop', session_id: 'cx', cwd: home }, Date.now(), 'codex') as Output
+    assert.equal(out?.decision, 'block')
+    assert.match(out?.reason ?? '', new RegExp(`^这个会话在 ${otherRoot} 改了代码，当前内容还没跑过 testpace focused`))
+  })
+
   test('会话在工作区没动过手：同一个工作区里别的会话、用户改了内容不拦它；会话在那里跑了不只是看的命令后照拦', () => {
     const repo = sampleRepo()
     start(repo, 'idle-1')

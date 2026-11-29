@@ -27,7 +27,7 @@ export interface Store {
   logPath(name: string): string
 }
 
-export const MODULE = 'wall'
+const MODULE = 'wall'
 
 export function openStore(repo: Repo): Store {
   return {

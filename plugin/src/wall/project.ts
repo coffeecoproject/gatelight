@@ -1,4 +1,4 @@
-// 打开一个仓库：是否接入、分叉点、工作区和分叉点上的配置、工作区里的文件。check、status、会话说明、停止门、改文件前的检查共用。
+// 打开一个仓库：是否接入、分叉点、工作区和分叉点上的配置、工作区里的文件。check、status、会话说明、改文件前的检查共用。
 // 分叉点、两版配置都向底座要（base/git.ts 的 forkPoint、base/judging.ts）：.modwall/config.json 是评判用的配置，
 // 走"用户同意后生效"那条路——和分叉点那一版比，放宽的列出来让用户确认（loosen.ts）。
 
@@ -65,11 +65,8 @@ export function layoutOf(project: Project, config: Config): Layout {
 const MATTERS = (path: string): boolean =>
   !isTest(path) && (isCode(path) || /\.(?:json|toml|sql|wxml|wxss)$/.test(path) || /(?:^|\/)go\.(?:mod|work)$/.test(path))
 
-/** contentKey 的算法的名字：算法变了要改它，会话起点里以前记的样子就不算了（见 base/baseline.ts）。 */
-export const CONTENT_FORMAT = 'content-2'
-
 /**
- * 当前内容的摘要：影响检查结果的文件。通过记录、会话起点都按它记。
+ * 当前内容的摘要：影响检查结果的文件。通过记录按它记。
  * 不含分叉点上的配置：检查过不过和分叉点有关的只有放宽项，记在通过记录里（checkPassed）。含了的话，
  * 分支改过配置、快进到默认分支后分叉点变成自己，合并前刚通过的记录就对不上了。
  */

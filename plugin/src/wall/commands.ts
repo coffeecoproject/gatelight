@@ -280,7 +280,7 @@ function testpaceStatus(project: Project, hasDatabase: boolean): string[] {
   const contract = loadContract(project.root)
   if (!contract) {
     return [
-      `testpace：这个仓库没接入（没有 ${CONTRACT_FILE}）：会话说明、停止门、合并门都不管它，只能自己记得跑 modwall check。`,
+      `testpace：这个仓库没接入（没有 ${CONTRACT_FILE}）：会话说明、合并门都不管它，只能自己记得跑 modwall check。`,
       ...(hasDatabase ? ['数据库：库里的现状要在迁移跑完后用 modwall db check 查；没接入 testpace，要项目自己安排在测试里跑。'] : []),
     ]
   }
