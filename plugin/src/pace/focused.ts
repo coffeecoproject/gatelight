@@ -1,5 +1,5 @@
 // testpace focused 的选测：问 layermap 这次改动的相关测试，只从整组的测试（tests 规则找到的）里选，
-// 再问选出的测试跑不跑得到每处改动，判断选得靠不靠得住。靠不住的时候不假装选准了，提示跑整组。
+// 再按它给的每处改动由哪些测试跑到（runBy），看选出的测试跑不跑得到每处改动，判断选得靠不靠得住。靠不住的时候不假装选准了，提示跑整组。
 // layermap 按命名惯例认测试，和项目的 tests 规则不一定一致：规则排除的、规则外的练习脚本它也会给，
 // 规则里不按惯例命名的它认不出。哪些算测试以 tests 规则为准，和整组一致。
 
@@ -28,9 +28,20 @@ export interface LayermapCheck {
   unmapped: Array<{ path: string; kind: string }>
   /** 检查自己没做完的地方（追踪到上限、搜索超时、路径读不了等），漏掉的测试可能就在那里。layermap 0.1.41 起。 */
   incomplete: string[]
+  runBy: RunBy
 }
 
-/** layermap check --json 给了测试文件时：这些测试跑不到的改动。 */
+/**
+ * 每处改了代码的声明由哪些相关测试跑到（只改类型的不列）。layermap 0.1.58 起。
+ * calls：代码直接或经别的代码（包括别的测试的代码）调用到它的；routes：不在 calls 里、只经请求路由跑到它的。
+ * truncated：往上找调用方碰到上限停了，上面的测试可能没列出。
+ */
+export interface RunBy {
+  changed: Array<{ declaration: string; calls: string[]; routes: string[] }>
+  truncated: boolean
+}
+
+/** 选出的测试跑不到的改动：calls、routes 里都没有它们的声明。 */
 export interface Untested {
   changed: string[]
   truncated: boolean
@@ -61,14 +72,19 @@ const isRecord = (value: unknown): value is Record<string, unknown> => typeof va
 export function parseCheck(value: unknown): LayermapCheck | undefined {
   if (!isRecord(value)) return undefined
   if (!Array.isArray(value.files) || !Array.isArray(value.tests) || !Array.isArray(value.unmapped) || !Array.isArray(value.incomplete)) return undefined
+  const runBy = value.runBy
+  if (!isRecord(runBy) || !Array.isArray(runBy.changed) || typeof runBy.truncated !== 'boolean') return undefined
   return value as unknown as LayermapCheck
 }
 
-/** 给了测试文件时输出里的 untested；没有（layermap 版本太旧）返回 undefined。 */
-export function parseUntested(value: unknown): Untested | undefined {
-  const untested = isRecord(value) ? value.untested : undefined
-  if (!isRecord(untested) || !Array.isArray(untested.changed) || typeof untested.truncated !== 'boolean') return undefined
-  return { changed: untested.changed as string[], truncated: untested.truncated }
+/**
+ * 选出的测试跑不到的改动，和把它们交给 layermap 再查一次的 untested.changed 同一个口径：只经路由跑到的算跑到。
+ * 改到的测试不在 layermap 的相关测试里（不按惯例命名）时，runBy 不列它，它跑到的改动也算跑不到，宁可多提示整组。
+ */
+function untestedBy(runBy: RunBy, tests: readonly string[]): Untested {
+  const chosen = new Set(tests)
+  const changed = runBy.changed.filter(item => !item.calls.some(file => chosen.has(file)) && !item.routes.some(file => chosen.has(file))).map(item => item.declaration)
+  return { changed, truncated: changed.length > 0 && runBy.truncated }
 }
 
 /**
@@ -132,7 +148,7 @@ export function select(
     // ignore 里的文件约定不影响测试，地图跟不到它们也无妨
     unmapped: check.unmapped.filter(file => !isIgnored(file.path)),
     incomplete: check.incomplete,
-    untested: null,
+    untested: tests.length > 0 ? untestedBy(check.runBy, tests) : null,
   }
 }
 
@@ -177,7 +193,8 @@ export function fullReasons(selection: Selection): string[] {
 }
 
 /**
- * 问 layermap 这次改动（相对 base）的相关测试；选出了测试，再把它们交给 layermap，问哪些改动它们跑不到。
+ * 问 layermap 这次改动（相对 base）的相关测试，选出要跑的，看哪些改动它们跑不到。
+ * 只问一次：不把选出的测试交给 layermap 再查（它会把追踪整个重做一遍，大的改动要几十秒），跑不跑得到用 runBy 算。
  * 调 layermap 走底座的那一处（base/layermap.ts）。拿不到事实（找不到命令、它出错、版本太旧）就是选不了，退回建议跑整组。
  */
 export function askLayermap(
@@ -191,18 +208,9 @@ export function askLayermap(
 ): Selection {
   const unavailable = (failure: LayermapFailure): Selection =>
     failure.kind === 'missing' ? { kind: 'unavailable', reason: '找不到 layermap 命令，没法按改动选测试', missing: true } : { kind: 'unavailable', reason: failure.problem }
-  const args = ['check', '--json', '--base', base]
-  const first = layermap(root, args)
-  if (!first.ok) return unavailable(first)
-  const check = parseCheck(first.value)
+  const answer = layermap(root, ['check', '--json', '--base', base])
+  if (!answer.ok) return unavailable(answer)
+  const check = parseCheck(answer.value)
   if (!check) return unavailable(tooOld())
-  const selection = select(check, isIgnored, suite, inRules, limit, cap)
-  if (selection.kind === 'selected' && selection.tests.length > 0) {
-    const second = layermap(root, [...args, ...selection.tests])
-    if (!second.ok) return unavailable(second)
-    const untested = parseUntested(second.value)
-    if (!untested) return unavailable(tooOld())
-    selection.untested = untested
-  }
-  return selection
+  return select(check, isIgnored, suite, inRules, limit, cap)
 }

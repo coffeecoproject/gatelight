@@ -4,11 +4,12 @@ import assert from 'node:assert/strict'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, test } from 'node:test'
-import { BRANCH_CAP, fullReasons, type LayermapCheck, NEARBY_RANK, outsideNote, parseCheck, parseUntested, select, type Untested } from '../src/pace/focused.ts'
+import { BRANCH_CAP, fullReasons, type LayermapCheck, NEARBY_RANK, outsideNote, parseCheck, select } from '../src/pace/focused.ts'
 import { matcher } from '../src/base/glob.ts'
+import { LAYERMAP_MINIMUM } from '../src/base/layermap.ts'
 import { commit, ENV, fakeLayermap, runs, sampleRepo, setConfig, sh, tempDir, testpace } from './helpers.ts'
 
-const check = (partial: Partial<LayermapCheck>): LayermapCheck => ({ files: [], tests: [], unmapped: [], incomplete: [], ...partial })
+const check = (partial: Partial<LayermapCheck>): LayermapCheck => ({ files: [], tests: [], unmapped: [], incomplete: [], runBy: { changed: [], truncated: false }, ...partial })
 
 describe('选测', () => {
   // 整组的测试：tests 规则在工作区里找到的，已删除的不在里面
@@ -148,7 +149,7 @@ describe('选测', () => {
       outside: [],
       unmapped: [],
       incomplete: [],
-      untested: null,
+      untested: { changed: [], truncated: false },
     })
     assert.deepEqual(fullReasons(selection), [])
   })
@@ -306,11 +307,8 @@ describe('选测', () => {
     assert.equal(parseCheck({ files: [], tests: [], unmapped: [], truncated: false }), undefined)
     assert.equal(parseCheck([]), undefined)
     assert.deepEqual(parseCheck(check({})), check({}))
-    assert.equal(parseUntested({ files: [], tests: [], unmapped: [], truncated: false }), undefined)
-    assert.deepEqual(parseUntested({ untested: { changed: ['src/a.ts: a f1-3'], routes: [], truncated: false } }), {
-      changed: ['src/a.ts: a f1-3'],
-      truncated: false,
-    })
+    // 0.1.57 的输出还没有 runBy
+    assert.equal(parseCheck({ files: [], tests: [], unmapped: [], incomplete: [], truncated: false }), undefined)
   })
 })
 
@@ -335,12 +333,9 @@ describe('testpace focused', () => {
     assert.equal(files!.kind, 'files')
     assert.deepEqual(files!.files, ['tests/format.test.mjs'])
     assert.match(readFileSync(files!.log as string, 'utf8'), /^# tests 1$/m, '只跑了选出的那个文件')
-    // 在默认分支上，对比的就是 HEAD；选出测试后再问 layermap 它们跑不跑得到改动
+    // 在默认分支上，对比的就是 HEAD
     const head = sh(repo, 'git rev-parse HEAD').trim()
-    assert.deepEqual(layermap.calls(), [
-      ['check', '--json', '--base', head],
-      ['check', '--json', '--base', head, 'tests/format.test.mjs'],
-    ])
+    assert.deepEqual(layermap.calls(), [['check', '--json', '--base', head]])
   })
 
   test('在工作分支上对比和默认分支的分叉点，分支上已提交的改动也算', () => {
@@ -353,7 +348,7 @@ describe('testpace focused', () => {
     assert.equal(testpace(repo, ['focused'], layermap.env).code, 0)
     assert.deepEqual(layermap.calls()[0], ['check', '--json', '--base', fork])
     testpace(repo, ['focused', '--base', 'HEAD~1'], layermap.env)
-    assert.deepEqual(layermap.calls()[2], ['check', '--json', '--base', 'HEAD~1'])
+    assert.deepEqual(layermap.calls()[1], ['check', '--json', '--base', 'HEAD~1'])
   })
 
   test('相关测试失败时给出节选，退出码 1', () => {
@@ -384,10 +379,101 @@ describe('testpace focused', () => {
 
   test('选出的测试跑不到某处改动：跑完选出的测试，再建议跑整组，退出码 4', () => {
     const repo = sampleRepo()
-    const layermap = fakeLayermap(FORMAT_CHANGE, { changed: ['src/format.mjs: yuan f1-3'], truncated: false })
+    const layermap = fakeLayermap({ ...FORMAT_CHANGE, runBy: { changed: [{ declaration: 'src/format.mjs: yuan f1-3', calls: [], routes: [] }], truncated: false } })
     const r = testpace(repo, ['focused'], layermap.env)
     assert.equal(r.code, 4, r.out)
     assert.match(r.out, /相关测试通过 · 用时 \d+秒\n建议跑整组（testpace full）：选出的测试跑不到 src\/format\.mjs: yuan f1-3。\n$/)
+  })
+
+  test('每处改动看选出的测试在不在它的 calls 或 routes 里：只经请求路由跑到的算跑到，只有没选上的测试跑到的算跑不到', () => {
+    const repo = sampleRepo()
+    // tests/format.test.mjs 选上了；tests/price.test.mjs 只是间接导入（rank 4），没选
+    const byFormat = [
+      { declaration: 'src/format.mjs: yuan f1-3', calls: ['tests/format.test.mjs'], routes: [] },
+      { declaration: 'src/format.mjs: cents f5-7', calls: [], routes: ['tests/format.test.mjs'] },
+    ]
+    const covered = testpace(repo, ['focused'], fakeLayermap({ ...FORMAT_CHANGE, runBy: { changed: byFormat, truncated: false } }).env)
+    assert.equal(covered.code, 0, covered.out)
+    assert.match(covered.out, /相关测试通过 · 用时 \d+秒\n$/)
+
+    const byPrice = { declaration: 'src/format.mjs: round f9-11', calls: ['tests/price.test.mjs'], routes: [] }
+    const r = testpace(repo, ['focused'], fakeLayermap({ ...FORMAT_CHANGE, runBy: { changed: [...byFormat, byPrice], truncated: false } }).env)
+    assert.equal(r.code, 4, r.out)
+    assert.match(r.out, /相关测试通过 · 用时 \d+秒\n建议跑整组（testpace full）：选出的测试跑不到 src\/format\.mjs: round f9-11。\n$/)
+  })
+
+  test('在分支上按分支选出的测试核对：只有没选上的同目录测试跑到的改动算跑不到，只提示选测不可靠，退出码 0；默认分支上同一份结果都跑得到', () => {
+    const nearby = check({
+      files: [{ path: 'src/format.mjs', status: 'MODIFIED' }],
+      tests: [
+        { path: 'tests/format.test.mjs', rank: 0, why: 'calls yuan' },
+        { path: 'tests/price.test.mjs', rank: 3, why: 'same directory' },
+      ],
+      runBy: {
+        changed: [
+          { declaration: 'src/format.mjs: yuan f1-3', calls: ['tests/format.test.mjs'], routes: [] },
+          { declaration: 'src/format.mjs: cents f5-7', calls: ['tests/price.test.mjs'], routes: [] },
+        ],
+        truncated: false,
+      },
+    })
+    const repo = sampleRepo()
+    const onMain = testpace(repo, ['focused'], fakeLayermap(nearby).env)
+    assert.equal(onMain.code, 0, onMain.out)
+    assert.match(onMain.out, /相关测试 2 个[\s\S]*相关测试通过 · 用时 \d+秒\n$/)
+
+    sh(repo, 'git checkout -qb feature')
+    const r = testpace(repo, ['focused'], fakeLayermap(nearby).env)
+    assert.equal(r.code, 0, r.out)
+    assert.match(r.out, /相关测试通过 · 用时 \d+秒\n这次选测不完全可靠：选出的测试跑不到 src\/format\.mjs: cents f5-7。在分支上不用现在跑整组，合回 main 时的整组会覆盖。\n$/)
+  })
+
+  test('layermap 追踪到上限就停了（runBy.truncated）只在有跑不到的改动时说：选出的测试都跑得到时不提，也不因此建议整组', () => {
+    const repo = sampleRepo()
+    const yuan = (calls: string[]) => ({ ...FORMAT_CHANGE, runBy: { changed: [{ declaration: 'src/format.mjs: yuan f1-3', calls, routes: [] }], truncated: true } })
+    const covered = testpace(repo, ['focused'], fakeLayermap(yuan(['tests/format.test.mjs'])).env)
+    assert.equal(covered.code, 0, covered.out)
+    assert.match(covered.out, /相关测试通过 · 用时 \d+秒\n$/)
+
+    const r = testpace(repo, ['focused'], fakeLayermap(yuan([])).env)
+    assert.equal(r.code, 4, r.out)
+    assert.match(r.out, /相关测试通过 · 用时 \d+秒\n建议跑整组（testpace full）：选出的测试跑不到 src\/format\.mjs: yuan f1-3；确认选出的测试跑不跑得到改动时，layermap 追踪到上限就停了。\n$/)
+  })
+
+  test('layermap 的输出没有 runBy（0.1.57 及更早）时按版本太旧：不跑相关测试，说要升到最低版本以上，建议跑整组', () => {
+    const repo = sampleRepo()
+    // runBy 为 undefined 的字段写进 JSON 时去掉，输出里就没有 runBy
+    const old = { ...FORMAT_CHANGE, runBy: undefined } as unknown as LayermapCheck
+    const r = testpace(repo, ['focused'], fakeLayermap(old).env)
+    assert.equal(r.code, 4, r.out)
+    assert.ok(r.out.startsWith(`fast 通过`), r.out)
+    assert.ok(r.out.includes(`\n建议跑整组（testpace full）：layermap 版本太旧，要 ${LAYERMAP_MINIMUM} 以上：`), r.out)
+    assert.doesNotMatch(r.out, /相关测试/)
+    assert.deepEqual(runs(repo).map(run => run.kind), ['fast'])
+  })
+
+  test('有意偏严：这次改到的、在 tests 规则里但不按惯例命名的测试，layermap 不当相关测试、runBy 里没有它，它跑到的改动也算跑不到，在默认分支上建议跑整组', () => {
+    const repo = sampleRepo()
+    setConfig(repo, { tests: ['tests/**/*.test.mjs', 'checks/*.check.mjs'] })
+    commit(repo, '配置')
+    mkdirSync(join(repo, 'checks'))
+    writeFileSync(
+      join(repo, 'checks', 'yuan.check.mjs'),
+      "import assert from 'node:assert/strict'\nimport { test } from 'node:test'\nimport { yuan } from '../src/format.mjs'\n\ntest('yuan keeps two decimals', () => {\n  assert.equal(yuan(1), '¥1.00')\n})\n",
+    )
+    // layermap 认不出 checks/yuan.check.mjs 是测试：相关测试里没有它，runBy 也不列它
+    const layermap = fakeLayermap(check({
+      files: [
+        { path: 'src/format.mjs', status: 'MODIFIED' },
+        { path: 'checks/yuan.check.mjs', status: 'ADDED' },
+      ],
+      runBy: { changed: [{ declaration: 'src/format.mjs: yuan f1-3', calls: [], routes: [] }], truncated: false },
+    }))
+    const r = testpace(repo, ['focused'], layermap.env)
+    assert.equal(r.code, 4, r.out)
+    assert.match(r.out, /相关测试 1 个（对比 [0-9a-f]{10}）：\n {2}checks\/yuan\.check\.mjs\n相关测试通过 · 用时 \d+秒\n建议跑整组（testpace full）：选出的测试跑不到 src\/format\.mjs: yuan f1-3。\n$/)
+    assert.deepEqual(runs(repo).at(-1)!.files, ['checks/yuan.check.mjs'])
+    assert.equal(layermap.calls().length, 1, '不为认不出的测试再调一次 layermap')
   })
 
   test('没有 layermap 或它出错时不跑测试，建议跑整组', () => {
@@ -475,7 +561,19 @@ describe('testpace focused', () => {
     assert.match(r.out, /相关测试 1 个（对比 [0-9a-f]{10}）：\n {2}tests\/format\.test\.mjs\n/)
     assert.match(r.out, /\n不在 tests 规则里、没选的：scratch\/try\.test\.mjs。是测试的话整组永远跑不到它，该补进 tests 规则/)
     assert.deepEqual(runs(repo).at(-1)!.files, ['tests/format.test.mjs'])
-    assert.deepEqual(layermap.calls()[1]!.slice(4), ['tests/format.test.mjs'], '交回 layermap 核对的也只有规则里的')
+
+    // 核对跑不跑得到改动也只算规则里的：只有规则外的测试跑到的改动，算选出的测试跑不到
+    const onlyOutside = fakeLayermap(check({
+      files: [{ path: 'src/format.mjs', status: 'MODIFIED' }],
+      tests: [
+        { path: 'scratch/try.test.mjs', rank: 0, why: 'calls yuan' },
+        { path: 'tests/format.test.mjs', rank: 0, why: 'calls yuan' },
+      ],
+      runBy: { changed: [{ declaration: 'src/format.mjs: yuan f1-3', calls: ['scratch/try.test.mjs'], routes: [] }], truncated: false },
+    }))
+    const checked = testpace(repo, ['focused'], onlyOutside.env)
+    assert.equal(checked.code, 4, checked.out)
+    assert.match(checked.out, /建议跑整组（testpace full）：选出的测试跑不到 src\/format\.mjs: yuan f1-3。/)
   })
 
   test('只改了规则外的测试时说明不用跑测试，点出是哪个（规则可能漏了它）', () => {
