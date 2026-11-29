@@ -28,3 +28,5 @@ npx gatelight remove antigravity    # 卸掉
 ```
 
 需要 Node 22.18 以上，合并门要 git 2.54 以上。装好后开新会话；Codex 和终端里再跑一次 `testpace install`（放固定命令入口、配合并门的钩子）。装上 layermap 插件才能按改动选测试，Codex 和终端里还要 `npx layermap setup command`。
+
+合并时补测试，Claude Code 里交给 Sonnet 子代理写；想换模型，在项目的 CLAUDE.md 里写一句（比如"补测试的子代理用 Opus"）。
