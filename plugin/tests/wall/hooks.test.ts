@@ -1,11 +1,11 @@
-// "模块边界"说给 agent 的话，经整个插件共用的那个钩子入口出去：会话说明、改文件之前、停止门。
+// "模块边界"说给 agent 的话，经整个插件共用的那个钩子入口出去：会话说明、改文件之前；收尾时停止门不为 modwall 拦。
 
 import assert from 'node:assert/strict'
-import { appendFileSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, test } from 'node:test'
 import { userAgrees } from '../helpers.ts'
-import { editConfig, ENV, hook, modwall, pendingOf, sampleRepo, sh, tempDir, write } from './helpers.ts'
+import { editConfig, hook, modwall, pendingOf, sampleRepo, sh, write } from './helpers.ts'
 
 const edit = (repo: string, path: string, tool = 'Write'): Record<string, any> | undefined =>
   hook(repo, 'PreToolUse', { tool_name: tool, tool_input: { file_path: join(repo, path) } })
@@ -16,25 +16,6 @@ const editBy = (repo: string, session: string, path: string, change: (file: stri
   change(join(repo, path))
 }
 const append = (text: string) => (file: string) => appendFileSync(file, text)
-
-/**
- * 停止门里"跑测试"那一项（testpace 的：改了代码、当前内容没跑过 testpace focused）不归 modwall 管，认出来不算拦。
- * modwall 排在它前面，modwall 自己拦的照样看得到。
- */
-const focusedOnly = (out: Record<string, any> | undefined): boolean => out?.decision === 'block' && /当前内容还没跑过 testpace focused/.test(out.reason)
-
-/** 停止门：拦了返回给 agent 的话；没出声是 undefined；出了别的声原样返回（和 undefined 比就不相等）。 */
-const stop = (repo: string, session: string): unknown => {
-  const out = hook(repo, 'Stop', { session_id: session })
-  if (focusedOnly(out)) return out?.systemMessage === undefined ? undefined : { systemMessage: out?.systemMessage }
-  return out?.decision === 'block' ? (out.reason as string) : out
-}
-
-/** 只看拦没拦：默认分支上没测过的提交另有给用户的提示（"跑测试"模块的），那不算拦。 */
-const blocked = (repo: string, session: string): string | undefined => {
-  const out = hook(repo, 'Stop', { session_id: session })
-  return out?.decision === 'block' && !focusedOnly(out) ? (out.reason as string) : undefined
-}
 
 describe('会话开始', () => {
   test('注入模块列表、各模块 MODULE.md 写的职责和写法约定；说明模块边界以 modwall 为准', () => {
@@ -208,119 +189,77 @@ describe('改文件之前（看路径，和要写进去的新文字）', () => {
 })
 
 describe('结束之前', () => {
-  test('这个会话没改东西：不拦；改了代码没跑 modwall check：拦一次；check 通过后放行；改了内容要重跑', () => {
+  test('会话改了代码和 modwall 的配置、没跑 modwall check 就收尾：停止门不为 modwall 拦，testpace 自己的项（没跑 focused）照旧', () => {
     const repo = sampleRepo()
     hook(repo, 'SessionStart', { session_id: 's1' })
-    assert.equal(stop(repo, 's1'), undefined)
-
     editBy(repo, 's1', 'src/modules/billing/index.ts', append('\nexport const fee = 1\n'))
-    assert.match(stop(repo, 's1') as string, /改了代码或 modwall 的配置.*用 Bash 跑 modwall check.*confirm_with_user/)
-    // 同一份内容只拦一次
-    assert.equal(stop(repo, 's1'), undefined)
-    // 会话又改了内容、还没有通过记录：再拦
-    editBy(repo, 's1', 'src/modules/billing/index.ts', append('\nexport const fee2 = 1\n'))
-    assert.match(stop(repo, 's1') as string, /modwall check/)
-
-    assert.equal(modwall(repo, ['check']).code, 0)
-    assert.equal(stop(repo, 's1'), undefined)
-    // 只改文档不算
-    editBy(repo, 's1', 'src/modules/billing/MODULE.md', file => writeFileSync(file, '负责收款和退款。\n'))
-    assert.equal(stop(repo, 's1'), undefined)
-
-    editBy(repo, 's1', 'src/modules/billing/index.ts', append('\nexport const tax = 1\n'))
-    assert.match(stop(repo, 's1') as string, /modwall check/)
-  })
-
-  test('没有这个会话在这里的起点（比如这个模块是会话中途才装上的）：不说是这个会话改的，从这时算起；之后再改照常拦', () => {
-    const repo = sampleRepo()
-    appendFileSync(join(repo, 'src/modules/billing/index.ts'), '\nexport const fee = 1\n')
-    // 这个会话没有过会话开始，也没在这里跑过命令：没有起点可比
-    assert.equal(stop(repo, 'late'), undefined)
-    editBy(repo, 'late', 'src/modules/billing/index.ts', append('\nexport const fee2 = 1\n'))
-    assert.match(stop(repo, 'late') as string, /modwall check/)
-  })
-
-  test('改了配置也要重跑；压缩后再来一次会话开始，不覆盖会话开始时的样子', () => {
-    const repo = sampleRepo()
-    hook(repo, 'SessionStart', { session_id: 's2' })
-    editBy(repo, 's2', '.modwall/config.json', file =>
-      writeFileSync(file, '{"roots":["src/modules"],"entry":["index.ts"],"shared":["src/shared/**"],"app":["src/main.ts"],"outside":["scripts/**"]}'),
+    editBy(repo, 's1', '.modwall/config.json', () =>
+      editConfig(repo, config => {
+        config.entry = ['index.ts']
+      }),
     )
-    hook(repo, 'SessionStart', { session_id: 's2' })
-    assert.match(stop(repo, 's2') as string, /modwall check/)
+    assert.match(modwall(repo, ['status']).out, /当前内容还没有通过记录/)
+    const out = hook(repo, 'Stop', { session_id: 's1' })
+    assert.equal(out?.decision, 'block')
+    assert.match(out?.reason, /^这个会话改了代码，当前内容还没跑过 testpace focused/)
+    assert.doesNotMatch(out?.reason, /modwall check/)
+    // testpace 的那一项拦过一次，再收尾没有别的要拦
+    assert.equal(hook(repo, 'Stop', { session_id: 's1' }), undefined)
   })
 
   test('在默认分支上：检查通过后提交、默认分支往前走，通过记录照样有效；提交了配置的改动也一样', () => {
     const repo = sampleRepo()
     sh(repo, 'git checkout -q main')
-    hook(repo, 'SessionStart', { session_id: 'main1' })
-    editBy(repo, 'main1', 'src/modules/billing/index.ts', append('\nexport const fee = 1\n'))
-    assert.match(blocked(repo, 'main1') as string, /modwall check/)
+    appendFileSync(join(repo, 'src/modules/billing/index.ts'), '\nexport const fee = 1\n')
     assert.equal(modwall(repo, ['check']).code, 0)
     sh(repo, 'git add -A && git commit -qm fee')
-    assert.equal(blocked(repo, 'main1'), undefined)
     assert.match(modwall(repo, ['status']).out, /当前内容 modwall check 通过过/)
     // 默认分支上又提交了别的东西（不是代码）：照样有效
     write(repo, 'notes.md', '说明\n')
     sh(repo, 'git add -A && git commit -qm notes')
-    assert.equal(blocked(repo, 'main1'), undefined)
+    assert.match(modwall(repo, ['status']).out, /当前内容 modwall check 通过过/)
     // 改了配置、check 通过后提交：分叉点上的配置跟着变了，通过记录照样有效
-    editBy(repo, 'main1', '.modwall/config.json', file => {
-      const config = JSON.parse(readFileSync(file, 'utf8'))
+    editConfig(repo, config => {
       config.entry = ['index.ts']
-      writeFileSync(file, JSON.stringify(config, null, 2))
     })
     assert.equal(modwall(repo, ['check']).code, 0)
     sh(repo, 'git add -A && git commit -qm entry')
-    assert.equal(blocked(repo, 'main1'), undefined)
     assert.match(modwall(repo, ['status']).out, /当前内容 modwall check 通过过/)
   })
 
-  test('只改测试文件不让通过记录作废：停止门不要求重跑，modwall status 仍说通过过；会话只改了测试不算改了代码', () => {
+  test('只改测试文件不让通过记录作废：modwall status 仍说通过过；改了正式代码就没有通过记录', () => {
     const repo = sampleRepo()
-    hook(repo, 'SessionStart', { session_id: 't1' })
-    // 只改测试：各种认作测试的路径，测试里引别的模块的内部文件也一样
+    // 认作测试的各种路径，测试里引别的模块的内部文件也一样
     const tests = ['tests/booking.test.ts', 'src/modules/billing/__tests__/fee.ts', 'src/modules/billing/fee.spec.ts', 'src/modules/booking/fixtures/slot.ts']
-    for (const path of tests) editBy(repo, 't1', path, file => write(repo, path, "import { create } from '../../booking/internal/create.ts'\nexport const x = create\n"))
-    assert.equal(blocked(repo, 't1'), undefined)
-
-    editBy(repo, 't1', 'src/modules/billing/index.ts', append('\nexport const fee = 1\n'))
-    assert.match(blocked(repo, 't1') as string, /modwall check/)
+    for (const path of tests) write(repo, path, "import { create } from '../../booking/internal/create.ts'\nexport const x = create\n")
+    appendFileSync(join(repo, 'src/modules/billing/index.ts'), '\nexport const fee = 1\n')
     assert.equal(modwall(repo, ['check']).code, 0)
-    for (const path of tests) editBy(repo, 't1', path, append('\nexport const y = 2\n'))
-    assert.equal(blocked(repo, 't1'), undefined)
+    for (const path of tests) appendFileSync(join(repo, path), '\nexport const y = 2\n')
     assert.match(modwall(repo, ['status']).out, /当前内容 modwall check 通过过/)
 
-    // 改正式代码照样要重跑
-    editBy(repo, 't1', 'src/modules/billing/index.ts', append('\nexport const tax = 1\n'))
-    assert.match(blocked(repo, 't1') as string, /modwall check/)
+    appendFileSync(join(repo, 'src/modules/billing/index.ts'), '\nexport const tax = 1\n')
     assert.match(modwall(repo, ['status']).out, /当前内容还没有通过记录/)
   })
 
   test('分叉点挪了、内容没变：功能分支放宽配置经用户同意、check 通过，提交后快进到默认分支，通过记录照样有效', () => {
     const repo = sampleRepo()
-    hook(repo, 'SessionStart', { session_id: 'ff1' })
-    editBy(repo, 'ff1', '.modwall/config.json', file => {
-      const config = JSON.parse(readFileSync(file, 'utf8'))
+    editConfig(repo, config => {
       config.shared.push('src/common/**')
-      writeFileSync(file, JSON.stringify(config, null, 2))
     })
     const asked = pendingOf(modwall(repo, ['check']).out)
     userAgrees(repo, asked.id, asked.text)
     assert.equal(modwall(repo, ['check']).code, 0)
     sh(repo, 'git add -A && git commit -qm shared && git checkout -q main && git merge -q --ff-only feature')
-    // 快进后分叉点就是自己，配置和分叉点一样；在默认分支上收尾
-    assert.equal(blocked(repo, 'ff1'), undefined)
+    // 快进后分叉点就是自己，配置和分叉点一样
     assert.match(modwall(repo, ['status']).out, /当前内容 modwall check 通过过/)
   })
 
   test('分叉点挪到更严的配置上、内容没变：和分叉点比多出了通过时没有的放宽项，通过记录不算数，要重跑 modwall check', () => {
     const repo = sampleRepo()
-    hook(repo, 'SessionStart', { session_id: 'm1' })
-    editBy(repo, 'm1', 'src/modules/billing/index.ts', append('\nexport const fee = 1\n'))
+    appendFileSync(join(repo, 'src/modules/billing/index.ts'), '\nexport const fee = 1\n')
     // 配置没动：通过时没有放宽项
     assert.equal(modwall(repo, ['check']).code, 0)
-    assert.equal(blocked(repo, 'm1'), undefined)
+    assert.match(modwall(repo, ['status']).out, /当前内容 modwall check 通过过/)
 
     // 默认分支收紧了配置（去掉入口文件名 index.js）；分支把默认分支合进来时留了自己这边的配置，工作区和通过时一样
     sh(repo, 'git checkout -q main')
@@ -329,7 +268,6 @@ describe('结束之前', () => {
     })
     sh(repo, 'git commit -qm tighten -- .modwall/config.json && git checkout -q feature && git merge -q -s ours main -m merge')
     assert.match(sh(repo, 'git status --short'), /^ M src\/modules\/billing\/index\.ts\n$/)
-    assert.match(blocked(repo, 'm1') as string, /modwall check/)
     assert.match(modwall(repo, ['status']).out, /当前内容还没有通过记录/)
 
     // 重跑：多出来的这项要用户同意，同意后通过
@@ -339,67 +277,6 @@ describe('结束之前', () => {
     assert.deepEqual(asked.items, ['entry 新增入口文件名 "index.js"'])
     userAgrees(repo, asked.id, asked.text)
     assert.equal(modwall(repo, ['check']).code, 0)
-    assert.equal(blocked(repo, 'm1'), undefined)
     assert.match(modwall(repo, ['status']).out, /当前内容 modwall check 通过过/)
-  })
-
-  test('同一个仓库两个工作区、两个会话：只进去看过别人工作区的会话不为那边的改动被拦；自己也动手改了那边，照常拦', () => {
-    const env = { ...ENV, CLAUDE_PLUGIN_DATA: tempDir('modwall-data-') }
-    const at = (cwd: string, event: string, extra: Record<string, unknown>): Record<string, any> | undefined => hook(cwd, event, extra, env)
-    const stopIn = (cwd: string, session: string): string | undefined => {
-      const out = at(cwd, 'Stop', { session_id: session })
-      return out?.decision === 'block' ? (out.reason as string) : undefined
-    }
-    const mine = sampleRepo()
-    const theirs = join(mine, '..', 'theirs')
-    sh(mine, `git worktree add -q '${theirs}' -b theirs feature`)
-    at(mine, 'SessionStart', { session_id: 'reader' })
-    at(theirs, 'SessionStart', { session_id: 'writer' })
-
-    // reader 在自己的目录里，用一条 cd 进去的命令只看了一眼别人的工作区
-    at(mine, 'PreToolUse', { session_id: 'reader', tool_name: 'Bash', tool_input: { command: `cd '${theirs}' && modwall check` } })
-    // writer 在自己的工作区里改代码（用改文件的工具，和命令里直接写）
-    const file = join(theirs, 'src/modules/billing/index.ts')
-    at(theirs, 'PreToolUse', { session_id: 'writer', tool_name: 'Edit', tool_input: { file_path: file } })
-    appendFileSync(file, '\nexport const fee = 1\n')
-
-    assert.equal(stopIn(mine, 'reader'), undefined)
-    assert.match(stopIn(theirs, 'writer') as string, /改了代码或 modwall 的配置/)
-
-    // reader 后来也用改文件的工具改了那边：它要为那边的内容负责（从它第一次碰到那里算起）
-    at(mine, 'PreToolUse', { session_id: 'reader', tool_name: 'Edit', tool_input: { file_path: file } })
-    appendFileSync(file, '\nexport const fee2 = 1\n')
-    const reason = stopIn(mine, 'reader') ?? ''
-    assert.ok(reason.includes(`这个会话在 ${realpathSync(theirs)} 改了代码或 modwall 的配置`), reason)
-  })
-
-  test('Codex 的 apply_patch 也算改文件：会话在自己的目录里，用补丁改了别的工作区，收尾时为那边拦', () => {
-    const env = { ...ENV, CLAUDE_PLUGIN_DATA: tempDir('modwall-data-') }
-    const mine = sampleRepo()
-    const theirs = join(mine, '..', 'theirs')
-    sh(mine, `git worktree add -q '${theirs}' -b theirs feature`)
-    hook(mine, 'SessionStart', { session_id: 'cx' }, env, 'codex')
-    // 补丁里的路径相对会话所在目录，也可以写绝对路径；一段补丁里可以有几个文件
-    const patch = [
-      '*** Begin Patch',
-      '*** Add File: notes.md',
-      '+说明',
-      `*** Update File: ${join(theirs, 'src/modules/billing/index.ts')}`,
-      '@@',
-      '+export const fee = 1',
-      '*** End Patch',
-      '',
-    ].join('\n')
-    assert.equal(hook(mine, 'PreToolUse', { session_id: 'cx', tool_name: 'apply_patch', tool_input: { command: patch } }, env, 'codex'), undefined)
-    appendFileSync(join(theirs, 'src/modules/billing/index.ts'), '\nexport const fee = 1\n')
-    const out = hook(mine, 'Stop', { session_id: 'cx' }, env, 'codex')
-    assert.equal(out?.decision, 'block')
-    assert.ok(String(out?.reason).includes(`这个会话在 ${realpathSync(theirs)} 改了代码或 modwall 的配置`), String(out?.reason))
-  })
-
-  test('没接入的仓库不出声', () => {
-    const outside = sampleRepo(dir => rmSync(join(dir, '.modwall'), { recursive: true }))
-    write(outside, 'src/new.ts', 'export const x = 1\n')
-    assert.equal(stop(outside, 's3'), undefined)
   })
 })

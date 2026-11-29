@@ -102,7 +102,7 @@ describe('modwall status：合并前谁来拦', () => {
 
   test('没接入 testpace：说明钩子和合并门都不管它；install、uninstall 不再是命令', () => {
     const repo = sampleRepo(dir => rmSync(join(dir, 'testpace.json')))
-    assert.match(modwall(repo, ['status']).out, /testpace：这个仓库没接入（没有 testpace\.json）：会话说明、停止门、合并门都不管它/)
+    assert.match(modwall(repo, ['status']).out, /testpace：这个仓库没接入（没有 testpace\.json）：会话说明、合并门都不管它/)
     // 没接入 testpace 也能手动检查
     assert.equal(modwall(repo, ['check']).code, 0)
     for (const command of ['install', 'uninstall']) {

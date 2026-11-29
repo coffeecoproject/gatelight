@@ -67,7 +67,7 @@ export interface Module {
   beforeEdit?(repo: Repo, path: string, text?: string): string | undefined
 
   /**
-   * 停止门：这个会话在这个仓库里还有没处理完的事。keys 是这几件事各自的记号，写成"模块:项:内容的样子"（比如 wall:check:<摘要>），
+   * 停止门：这个会话在这个仓库里还有没处理完的事。keys 是这几件事各自的记号，写成"模块:项:内容的样子"（比如 pace:focused:<内容>），
    * 底座记下拦过的，每件只拦一次；seen 说一个记号该不该当作拦过（拦过的，和这个会话上次为同一项被拦之后没再动过手的，见 stop.ts）；
    * named 为真时话里要写明是哪个仓库（会话不是在这个仓库里开始的）。
    * notice 是同时直接给用户看的一行（agent 转述可能被一句带过的事），不给就只说给 agent。

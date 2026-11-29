@@ -1,6 +1,6 @@
 // 停止门：agent 要结束这一轮时，这个会话起的整组还在跑、或跑完还没看结果，就拦一次。
-// 各模块在这个会话里还没处理完的事（module.ts 的 unfinished，比如改了代码还没跑过 testpace focused、提交了却还有没合进默认分支的提交、
-// 还没有 modwall check 的通过记录），每件也拦一次，要紧的同时直接给用户看一行；
+// 各模块在这个会话里还没处理完的事（module.ts 的 unfinished，比如改了代码还没跑过 testpace focused、提交了却还有没合进默认分支的提交），
+// 每件也拦一次，要紧的同时直接给用户看一行；
 // 只问会话干活的工作区（所在目录的、用改文件的工具改过的），只在命令里 cd 进去看过的别人的工作区不问；
 // 会话在那里没动过手的不问，拦过一项之后没再动手的同一项不再拦（SessionState.acted）；放到后台的 agent 还在干活时不问。
 // 整组是会话自己放到 Claude Code 后台的、那条后台命令还在时也不拦：整组结束时 Claude Code 会叫醒会话，那时再问。
@@ -67,7 +67,7 @@ export function stopCheck(input: StopInput): StopResult {
     result.block = `这个会话${input.named ? `在 ${repo.root} ` : ''}${verb}的整组已经结束（${outcome}），还没看结果。先跑 testpace status 看结果，再收尾。`
   }
 
-  // 各模块在这个会话里还没处理完的事（比如改了代码还没有 modwall check 的通过记录）：每件拦一次，免得一句带过。
+  // 各模块在这个会话里还没处理完的事（比如改了代码还没跑过 testpace focused）：每件拦一次，免得一句带过。
   // 只问这个会话干活的工作区（会话所在目录的、用改文件的工具改过的，见 SessionState.worked）：只 cd 进去看过的，那里后来的改动是别的会话的
   // 放到后台的 agent 还在干活时不问：内容还会变，每轮结束都拦一次只会空跑；它们干完会叫醒会话，那时再问
   // 等着被整组叫醒时同样不问
