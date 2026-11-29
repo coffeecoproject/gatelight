@@ -316,12 +316,18 @@ export function judge(event: HookEvent, now: number, agent: AgentKind): HookVerd
   }
 
   if (event.kind === 'ran') {
-    // 在前台跑完 testpace full，agent 已经看到了结果（失败的也是）；放到后台的要等它看 testpace status
-    if (event.background) return undefined
+    // 在前台跑完 testpace full，agent 已经看到了结果（失败的也是）；放到后台的要等它看 testpace status。
+    // 记下最近这次是不是放到了后台：停止门要知道整组结束时会话会不会被叫醒（stop.ts）
     for (const call of invocations(event.command, cwd)) {
       if (basename(call.argv[0] ?? '') !== 'testpace' || call.argv[1] !== 'full') continue
       const repo = openRepo(call.cwd)
-      if (repo) repo.store.markRead(sessionId, repo.root, now, () => defaultTips(repo))
+      if (!repo) continue
+      const state = repo.store.session(sessionId, now, () => defaultTips(repo))
+      repo.store.saveSession(sessionId, {
+        ...state,
+        background: { ...state.background, [repo.root]: event.background },
+        ...(event.background ? {} : { read: { ...state.read, [repo.root]: now } }),
+      })
     }
     return undefined
   }
@@ -331,7 +337,14 @@ export function judge(event: HookEvent, now: number, agent: AgentKind): HookVerd
   const blocks: string[] = []
   const warns: string[] = []
   for (const repo of contractRepos([home, cwd, ...sessionRepos(sessionId)])) {
-    const result = stopCheck({ sessionId, cwd: repo.root, now, named: repo.root !== here, ...(event.busy ? { busy: true } : {}) })
+    const result = stopCheck({
+      sessionId,
+      cwd: repo.root,
+      now,
+      named: repo.root !== here,
+      ...(event.busy ? { busy: true } : {}),
+      ...(event.shells ? { shells: true } : {}),
+    })
     if (result.block) blocks.push(result.block)
     if (result.warn) warns.push(result.warn)
   }
