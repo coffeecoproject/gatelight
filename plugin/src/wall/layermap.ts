@@ -15,7 +15,7 @@ export interface ImportFact {
   specifier: string
 }
 
-/** 一条没对上项目文件的 import。possiblyOwn：可能是项目自己的（路径或别名没对上、地图里没有、只做了语法解析），要列为"没检查到"。 */
+/** 一条没对上项目文件的 import。possiblyOwn：可能是项目自己的（路径或别名没对上、地图里没有、只做了语法解析），不能当成外部包忽略。 */
 export interface UnresolvedFact {
   from: string
   line: number

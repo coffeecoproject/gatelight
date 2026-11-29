@@ -430,24 +430,32 @@ export function entryExports(layout: Layout, changes: ChangeFacts): Hint[] {
     })
 }
 
-const REASONS: Record<string, string> = {
-  SYMBOL_NOT_RESOLVED: '路径或别名没对上文件，也可能是样式文件或没装的包',
-  SOURCE_DECLARATION_UNMAPPED: '是项目里的文件，但地图里没有它的声明',
-  SYNTAX_ONLY: '这个文件只做了语法解析，它的 import 一条都没解析',
+type Unresolved = ProjectImports['unresolved'][number]
+
+const ownUnresolved = (layout: Layout, facts: ProjectImports): Unresolved[] => facts.unresolved.filter(fact => fact.possiblyOwn && layout.owner(fact.from).kind !== 'outside')
+
+// 指向存在的非代码文件的已经由 withAssets 算成 import，剩下写相对路径、没对上的，就是指向不存在的文件
+const broken = (fact: Unresolved): boolean => fact.reason === 'SYMBOL_NOT_RESOLVED' && fact.specifier.startsWith('.')
+
+/** 写相对路径、没对上项目里的文件的 import：多半是路径写错了，不拦。 */
+export function brokenImports(layout: Layout, facts: ProjectImports): string[] {
+  return ownUnresolved(layout, facts)
+    .filter(broken)
+    .map(fact => `${site(fact)} 的 import "${fact.specifier}"：没对上项目里的文件`)
 }
 
-/** LayerMap 标明没看全的地方：照列，不拦。可能是项目自己的 import 里，写相对路径的排在前面。 */
-export function uncheckedItems(layout: Layout, facts: ProjectImports | undefined, changes: ChangeFacts | undefined): string[] {
+/**
+ * LayerMap 没看全的地方：只进日志，不进 check 的输出。agent 对它们做不了什么（修不了 LayerMap），
+ * 列出来只会让它自己去补查或问用户。
+ */
+export function blindSpots(layout: Layout, facts: ProjectImports | undefined, changes: ChangeFacts | undefined): string[] {
   const items: string[] = []
   if (facts) {
-    const own = facts.unresolved
-      .filter(fact => fact.possiblyOwn && layout.owner(fact.from).kind !== 'outside')
-      .sort((a, b) => Number(!a.specifier.startsWith('.')) - Number(!b.specifier.startsWith('.')))
-    for (const fact of own) items.push(`${site(fact)} 的 import "${fact.specifier}"：${REASONS[fact.reason] ?? fact.reason}`)
+    for (const fact of ownUnresolved(layout, facts)) if (!broken(fact)) items.push(`${site(fact)} 的 import "${fact.specifier}"（${fact.reason}）`)
   }
   if (changes) {
     for (const text of changes.incomplete) items.push(`检查没做完：${text}`)
-    // 只列代码文件：配置、文档这些 modwall 本来就不查，不存在"没检查到"
+    // 只记代码文件：配置、文档这些 modwall 本来就不查，谈不上没看全
     for (const file of changes.unmapped) if (isCode(file.path)) items.push(`LayerMap 不跟的改动文件：${file.path}（${file.kind}）`)
     if (changes.truncated) items.push('这次改动的检查结果被截断了，有的关系没列出来')
     if (changes.edgesTruncated) items.push('这次改动的声明超过 LayerMap 跟踪的上限（200 个），R4 的提示可能不全')

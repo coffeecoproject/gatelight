@@ -3,7 +3,7 @@
 //   .wxml 里 <import src>、<include src>、<wxs src>
 //   .wxss 里 @import
 // 以 / 开头的路径从小程序根目录（有 app.json 的目录）算，以 . 开头的从文件所在目录算；别的写法（npm 包、plugin://）不管。
-// 对上项目里的文件的给出 import；以 / 或 . 开头、却对不上文件的列为"没检查到"。
+// 对上项目里的文件的给出 import；以 / 或 . 开头、却对不上文件的列为可能写错的引用。
 
 import { posix } from 'node:path'
 import type { ImportFact } from './layermap.ts'

@@ -627,7 +627,7 @@ describe('modwall check 里的 R6', () => {
     assert.match(modwall(repo, ['status']).out, /数据库：库里的现状要在迁移跑完后用 modwall db check 查；没接入 testpace/)
 
     write(repo, 'src/modules/billing/queries/list.sql', 'SELECT * FROM booking.bookings;\n')
-    assert.match(modwall(repo, ['check']).out, /没检查到.*\n(?: {2}· .*\n)* {2}· src\/modules\/billing\/queries\/list\.sql：不在迁移目录里，R6 只查它有没有切身份/)
+    assert.match(modwall(repo, ['check']).out, /可能写错、放错的地方（不拦，是错的就改）：\n(?: {2}· .*\n)* {2}· src\/modules\/billing\/queries\/list\.sql：不在迁移目录里，R6 只查它有没有切身份/)
 
     write(repo, 'src/modules/billing/migrations/20261118090000_dup.sql', 'SELECT 1;\n')
     const dup = modwall(repo, ['check'])
