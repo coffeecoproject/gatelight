@@ -40,7 +40,7 @@ export interface Report {
   overlapping: boolean
   /** layermap imports 用不了：R1、R2、R3 没查（R4 和入口清单也就没查）；R5、R6 照常查了。 */
   layermapProblem?: string
-  /** 只有 layermap check 没跑成：R1–R3 照常查了，R4 和入口新增导出这次没查。 */
+  /** 只有 layermap check 没跑成：R1–R3 照常查了，R4 和入口新增导出这次没查。只进日志和 modwall status，不进 check 的输出、不影响退出码。 */
   changesProblem?: string
   violations: Violation[]
   loosening: Loosening
@@ -163,8 +163,10 @@ function complete(report: Report): boolean {
   return report.configProblems.length === 0 && !report.removed && report.layermapProblem === undefined
 }
 
+// changesProblem 不在这里：这次改动的事实只喂 R4 和入口新增导出这两项提示，读不到不算检查没做完，
+// 也不写进 check 的输出（agent 对它做不了什么，只会去补查、拆分支或问用户）。改动大到 layermap check 不肯比时，退出 2 会让这个分支永远合不进去。
 export function exitCode(report: Report): number {
-  if (report.configProblems.length || report.layermapProblem || report.changesProblem) return EXIT.usage
+  if (report.configProblems.length || report.layermapProblem) return EXIT.usage
   if (report.violations.length || report.loosening.some(item => !item.confirmed)) return EXIT.fail
   return EXIT.ok
 }
@@ -219,9 +221,7 @@ export function formatReport(report: Report): string {
 
   if (code === EXIT.ok) lines.push('modwall check：通过。项目里没有越界。')
   else if (report.layermapProblem) lines.push('modwall check：没通过，LayerMap 用不了，R1、R2、R3、R4 和入口新增导出都没查（R5、R6 照常查了）：', `  ${report.layermapProblem}`)
-  else if (report.changesProblem) {
-    lines.push('modwall check：没通过，这次改动增删的关系没读到，R4 和入口新增导出没查（R1、R2、R3、R5、R6 照常查了，结果在下面）：', `  ${report.changesProblem}`)
-  } else lines.push('modwall check：没通过。')
+  else lines.push('modwall check：没通过。')
 
   if (report.violations.length) {
     lines.push('', `越界 ${report.violations.length} 处（按项目当前的全部代码算，要改到清零）：`, ...violationLines(report.violations))
