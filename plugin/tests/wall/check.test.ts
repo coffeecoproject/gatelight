@@ -28,6 +28,14 @@ function breakSample(repo: string): void {
   write(repo, 'src/loose.ts', 'export const loose = 1\n')
 }
 
+/** layermap imports 能用（什么引用都没有）、layermap check 报改动太大没跑成。 */
+function changesFail(): NodeJS.ProcessEnv {
+  return fakeLayermap('case "$1" in\n  imports) echo \'{"imports":[],"unresolved":[]}\' ;;\n  --version) echo 0.1.48 ;;\n  *) echo "layermap: LAYERMAP_DIFF_TOO_LARGE" >&2; exit 1 ;;\nesac')
+}
+
+/** check 的输出里说 layermap check 没跑成的几种说法。 */
+const CHANGES_MENTION = /没读到|没跑成|R4 和入口新增导出没查|R1、R2、R3 和 R4 没查|R1、R2、R3、R4 和入口新增导出都没查|LAYERMAP_DIFF_TOO_LARGE/
+
 /** 最近一次 modwall check 的日志（和底座的日志放在一起：.git/testpace/logs/）。 */
 function lastLog(repo: string): Record<string, any> {
   const logs = join(repo, sh(repo, 'git rev-parse --git-common-dir').trim(), 'testpace/logs')
@@ -289,19 +297,28 @@ describe('modwall check', () => {
     assert.doesNotMatch(r.out, /有 \.modwall\/ 目录但没有/)
   })
 
-  test('只有 layermap check 没跑成：R1–R3、R5 照常列出，说明 R4 和入口新增导出没查；仍然退出 2', () => {
+  test('只有 layermap check 没跑成：不影响退出码，有越界照常列出、退出 1；check 的输出里不提没跑成，modwall status 里照样说', () => {
     const repo = sampleRepo()
     write(repo, 'src/loose.ts', 'export const loose = 1\n')
-    const env = fakeLayermap('case "$1" in\n  imports) echo \'{"imports":[],"unresolved":[]}\' ;;\n  --version) echo 0.1.48 ;;\n  *) echo "layermap: LAYERMAP_DIFF_TOO_LARGE" >&2; exit 1 ;;\nesac')
+    const env = changesFail()
     const r = modwall(repo, ['check'], env)
-    assert.equal(r.code, 2, r.out)
-    assert.match(r.out, /没通过，这次改动增删的关系没读到，R4 和入口新增导出没查（R1、R2、R3、R5、R6 照常查了，结果在下面）/)
-    assert.match(r.out, /LAYERMAP_DIFF_TOO_LARGE/)
+    assert.equal(r.code, 1, r.out)
+    assert.match(r.out, /modwall check：没通过。\n/)
     assert.match(r.out, /✗ src\/loose\.ts 没有归属/)
-    assert.doesNotMatch(r.out, /R1、R2、R3 和 R4 没查|R1、R2、R3、R4 和入口新增导出都没查/)
+    assert.doesNotMatch(r.out, CHANGES_MENTION)
     const status = modwall(repo, ['status'], env).out
     assert.match(status, /越界：R1 0、R2 0、R3 0、R5 1、R6 0；R4 和入口新增导出没查/)
     assert.match(status, /layermap check 没跑成/)
+  })
+
+  test('只有 layermap check 没跑成、没有越界：退出 0，记下通过记录，check 的输出里不提没跑成', () => {
+    const repo = sampleRepo()
+    const env = changesFail()
+    const r = modwall(repo, ['check'], env)
+    assert.equal(r.code, 0, r.out)
+    assert.match(r.out, /modwall check：通过。项目里没有越界/)
+    assert.doesNotMatch(r.out, CHANGES_MENTION)
+    assert.match(modwall(repo, ['status'], env).out, /当前内容 modwall check 通过过/)
   })
 
   test('没装 LayerMap、或版本太旧：不通过并说明要装或升级；按路径判断的 R5 照查', () => {
