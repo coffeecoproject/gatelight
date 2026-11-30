@@ -3,7 +3,8 @@
 // layermap 按命名惯例认测试，和项目的 tests 规则不一定一致：规则排除的、规则外的练习脚本它也会给，
 // 规则里不按惯例命名的它认不出。哪些算测试以 tests 规则为准，和整组一致。
 // 改动写进数据库的字段，有不调用改动、只读这些字段的代码（data），跑到它们的测试也选，排在相关测试后面、另给名额。
-// 它们不进"跑不跑得到改动"的判断：读字段的代码不一定受这次改动影响，选出的测试都没跑到读某个字段的代码时只提示（unreadData），不当成要跑整组的理由。
+// 它们不进"跑不跑得到改动"的判断：读字段的代码不一定受这次改动影响，选出的测试都没跑到读某个字段的代码时只提示，不当成要跑整组的理由。
+// 提示分两种：整组里有测试跑到读它的代码、这次没选上（unreadData，整组会跑），和整组里没有测试跑到读它的代码（untestedData，缺测试）。
 
 import { layermap, LAYERMAP_COMMAND, type LayermapFailure, tooOld } from '../base/layermap.ts'
 
@@ -73,8 +74,10 @@ export type Selection =
       tests: string[]
       /** tests 里经数据读写选上的：跑到读改动写的字段的代码。 */
       byData: string[]
-      /** 改动写的、有代码在读的字段，选出的测试却都没跑到读它的代码。只提示。 */
+      /** 改动写的、有代码在读的字段，整组里有测试跑到读它的代码，这次都没选上。只提示。 */
       unreadData: string[]
+      /** 改动写的、有代码在读的字段，整组里没有测试跑到读它的代码。只提示。 */
+      untestedData: string[]
       /** 整组里和改动有关、却没选上的测试文件数（间接导入的；在分支上还有同模块、同目录的，超出个数上限的，和理由被太多测试共用、没当上代表的）。 */
       indirect: number
       /** layermap 认为相关、但不在 tests 规则里的测试文件，没选。 */
@@ -164,7 +167,9 @@ export function select(
   const byData = [...new Set(readers.map(test => test.path))].filter(path => picked.has(path))
   const tests = [...fromCalls, ...byData]
   for (const path of byData) kept.add(path)
-  const unreadData = check.data.columns.filter(item => item.users.length > 0 && !item.runBy.some(path => kept.has(path))).map(item => item.column)
+  const missed = check.data.columns.filter(item => item.users.length > 0 && !item.runBy.some(path => kept.has(path)))
+  const unreadData = missed.filter(item => item.runBy.some(path => suite.has(path))).map(item => item.column)
+  const untestedData = missed.filter(item => !item.runBy.some(path => suite.has(path))).map(item => item.column)
   const outside = [...new Set(related.filter(path => !suite.has(path)))]
   // 整组不跑的测试的改动，和 ignore 路径一样不用测：layermap 当成测试、规则又不收的（规则排除的测试、练习脚本），
   // 和删掉的整组测试（layermap 不列删掉的文件）
@@ -179,6 +184,7 @@ export function select(
     tests,
     byData,
     unreadData,
+    untestedData,
     indirect: new Set([...check.tests, ...readers].filter(test => suite.has(test.path) && !kept.has(test.path)).map(test => test.path)).size,
     outside,
     // ignore 里的文件约定不影响测试，地图跟不到它们也无妨
@@ -206,10 +212,14 @@ export function outsideNote(selection: Selection): string | undefined {
   return `不在 tests 规则里、没选的：${someOf(selection.outside, '个')}。是测试的话整组永远跑不到它，该补进 tests 规则；练习脚本、有意排除的不用管。`
 }
 
-/** 选出的测试都没跑到读这些字段的代码：只提示，不算跑整组的理由。没有时为 undefined。 */
+/** 选出的测试都没跑到读这些字段的代码：只提示，不算跑整组的理由。没选出测试，或者没有这样的字段时为 undefined。 */
 export function unreadDataNote(selection: Selection): string | undefined {
-  if (selection.kind !== 'selected' || selection.tests.length === 0 || selection.unreadData.length === 0) return undefined
-  return `这次改动写的 ${someOf(selection.unreadData, '个字段')} 有代码在读，选出的测试都没跑到读它们的代码。`
+  if (selection.kind !== 'selected' || selection.tests.length === 0) return undefined
+  const notes = [
+    ...(selection.unreadData.length > 0 ? [`这次改动写的 ${someOf(selection.unreadData, '个字段')} 有代码在读，跑到读它们的代码的测试这次没选上，整组会跑。`] : []),
+    ...(selection.untestedData.length > 0 ? [`这次改动写的 ${someOf(selection.untestedData, '个字段')} 有代码在读，读它们的代码没有测试跑到。`] : []),
+  ]
+  return notes.length > 0 ? notes.join('') : undefined
 }
 
 /** 选测靠不住、应当跑整组的原因；空数组表示选测可以信。 */

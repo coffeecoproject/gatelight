@@ -147,6 +147,7 @@ describe('选测', () => {
       tests: ['t/a.test.ts', 't/b.test.ts', 't/s.test.ts'],
       byData: [],
       unreadData: [],
+      untestedData: [],
       indirect: 1,
       outside: [],
       unmapped: [],
@@ -422,8 +423,9 @@ describe('选测', () => {
     assert.deepEqual(fullReasons(selection), [])
   })
 
-  test('改动写的、有代码在读的字段，选出的测试（含经数据选上的）都没跑到读它的代码时列出来并提示；只提示，不建议跑整组', () => {
-    const selection = select(
+  // 改了 src/a.ts，t/a.test.ts 按调用选上并跑到改动，t/b.test.ts 经数据选上；t/c.test.ts 只是间接导入，在整组里但没选上
+  const withColumns = (columns: LayermapCheck['data']['columns']) =>
+    select(
       check({
         files: [{ path: 'src/a.ts', status: 'MODIFIED' }],
         tests: [
@@ -431,37 +433,72 @@ describe('选测', () => {
           { path: 't/c.test.ts', rank: 4, why: 'imports' },
         ],
         runBy: { changed: [{ declaration: 'src/a.ts: a f1-3', calls: ['t/a.test.ts'], routes: [] }], truncated: false },
-        data: {
-          columns: [
-            // 按调用选上的跑到了读者
-            { column: 'orders.total', users: ['src/report.ts: total f1-5'], runBy: ['t/a.test.ts', 't/far.test.ts'] },
-            // 经数据选上的跑到了读者
-            { column: 'orders.paid_at', users: ['src/refund.ts: refund f1-9'], runBy: ['t/b.test.ts'] },
-            // 跑到读者的测试只是间接导入，没选上
-            { column: 'orders.note', users: ['src/print.ts: print f1-4'], runBy: ['t/c.test.ts'] },
-            // 有读者，没有测试跑到它
-            { column: 'orders.memo', users: ['src/memo.ts: memo f1-2'], runBy: [] },
-            // 没有代码读
-            { column: 'orders.audit', users: [], runBy: [] },
-          ],
-          tests: [{ path: 't/b.test.ts', why: 'calls refund, which reads orders.paid_at' }],
-        },
+        data: { columns, tests: [{ path: 't/b.test.ts', why: 'calls refund, which reads orders.paid_at' }] },
       }),
       () => false,
       suite,
       inRules,
     )
+
+  test('改动写的、有代码在读的字段，选出的测试（含经数据选上的）没跑到读它的代码、整组里有测试跑到的，列成没选上的并提示整组会跑；只提示，不建议跑整组', () => {
+    const selection = withColumns([
+      // 按调用选上的跑到了读者
+      { column: 'orders.total', users: ['src/report.ts: total f1-5'], runBy: ['t/a.test.ts', 't/far.test.ts'] },
+      // 经数据选上的跑到了读者
+      { column: 'orders.paid_at', users: ['src/refund.ts: refund f1-9'], runBy: ['t/b.test.ts'] },
+      // 跑到读者的测试在整组里，只是间接导入，没选上
+      { column: 'orders.note', users: ['src/print.ts: print f1-4'], runBy: ['t/c.test.ts', 't/far.test.ts'] },
+      { column: 'orders.memo', users: ['src/memo.ts: memo f1-2'], runBy: ['t/c.test.ts'] },
+    ])
     assert.ok(selection.kind === 'selected')
+    assert.deepEqual(selection.tests, ['t/a.test.ts', 't/b.test.ts'])
     assert.deepEqual(selection.unreadData, ['orders.note', 'orders.memo'])
-    assert.equal(unreadDataNote(selection), '这次改动写的 orders.note、orders.memo 有代码在读，选出的测试都没跑到读它们的代码。')
+    assert.deepEqual(selection.untestedData, [])
+    assert.equal(unreadDataNote(selection), '这次改动写的 orders.note、orders.memo 有代码在读，跑到读它们的代码的测试这次没选上，整组会跑。')
     assert.deepEqual(fullReasons(selection), [])
   })
 
-  test('没选出测试时不提示没跑到读字段的代码', () => {
+  test('改动写的、有代码在读的字段，整组里没有测试跑到读它的代码（没有测试跑到，或者跑到的测试都不在整组里）的，列成没测试的并提示；只提示，不建议跑整组', () => {
+    const selection = withColumns([
+      { column: 'orders.total', users: ['src/report.ts: total f1-5'], runBy: ['t/a.test.ts'] },
+      // 没有测试跑到读者
+      { column: 'orders.memo', users: ['src/memo.ts: memo f1-2'], runBy: [] },
+      // 跑到读者的测试不在整组里
+      { column: 'orders.remark', users: ['src/remark.ts: remark f1-3'], runBy: ['t/far.test.ts', 'scripts/try.ts'] },
+    ])
+    assert.ok(selection.kind === 'selected')
+    assert.deepEqual(selection.unreadData, [])
+    assert.deepEqual(selection.untestedData, ['orders.memo', 'orders.remark'])
+    assert.equal(unreadDataNote(selection), '这次改动写的 orders.memo、orders.remark 有代码在读，读它们的代码没有测试跑到。')
+    assert.deepEqual(fullReasons(selection), [])
+  })
+
+  test('没选上的和没测试的字段都有时两句都提示，拼成一行，没选上的在前、没测试的在后；没有代码读的字段两种都不算；只提示，不建议跑整组', () => {
+    const selection = withColumns([
+      { column: 'orders.memo', users: ['src/memo.ts: memo f1-2'], runBy: [] },
+      { column: 'orders.note', users: ['src/print.ts: print f1-4'], runBy: ['t/c.test.ts'] },
+      // 没有代码读：跑到它的测试没选上、或者没有测试跑到，都不算
+      { column: 'orders.audit', users: [], runBy: ['t/c.test.ts'] },
+      { column: 'orders.trace', users: [], runBy: [] },
+    ])
+    assert.ok(selection.kind === 'selected')
+    assert.deepEqual(selection.unreadData, ['orders.note'])
+    assert.deepEqual(selection.untestedData, ['orders.memo'])
+    assert.equal(unreadDataNote(selection), '这次改动写的 orders.note 有代码在读，跑到读它们的代码的测试这次没选上，整组会跑。这次改动写的 orders.memo 有代码在读，读它们的代码没有测试跑到。')
+    assert.deepEqual(fullReasons(selection), [])
+  })
+
+  test('没选出测试时没选上的和没测试的字段都不提示，选测结果里照样列出', () => {
     const selection = select(
       check({
         files: [{ path: 'src/a.ts', status: 'MODIFIED' }],
-        data: { columns: [{ column: 'orders.note', users: ['src/print.ts: print f1-4'], runBy: [] }], tests: [] },
+        data: {
+          columns: [
+            { column: 'orders.note', users: ['src/print.ts: print f1-4'], runBy: ['t/c.test.ts'] },
+            { column: 'orders.memo', users: ['src/memo.ts: memo f1-2'], runBy: [] },
+          ],
+          tests: [],
+        },
       }),
       () => false,
       suite,
@@ -470,6 +507,7 @@ describe('选测', () => {
     assert.ok(selection.kind === 'selected')
     assert.deepEqual(selection.tests, [])
     assert.deepEqual(selection.unreadData, ['orders.note'])
+    assert.deepEqual(selection.untestedData, ['orders.memo'])
     assert.equal(unreadDataNote(selection), undefined)
   })
 })
@@ -500,15 +538,20 @@ describe('testpace focused', () => {
     assert.deepEqual(layermap.calls(), [['check', '--json', '--base', head]])
   })
 
-  test('经数据读写选上的测试跟在相关测试后面一起跑，"相关测试"一行说其中几个跑到读这次写入的数据的代码；选出的测试没跑到读某个字段的代码时只提示，退出码 0', () => {
+  test('经数据读写选上的测试跟在相关测试后面一起跑，"相关测试"一行说其中几个跑到读这次写入的数据的代码；选出的测试没跑到读某个字段的代码时，没选上的和没测试的在同一行提示，退出码 0', () => {
     const repo = sampleRepo()
     writeFileSync(join(repo, 'src', 'format.mjs'), 'export function yuan(amount) {\n  return `¥${amount.toFixed(2)}`\n}\n// 改过\n')
+    // 整组里有、这次没选上的测试
+    writeFileSync(join(repo, 'tests', 'report.test.mjs'), "import { test } from 'node:test'\ntest('report', () => {})\n")
     const layermap = fakeLayermap(
       check({
         files: [{ path: 'src/format.mjs', status: 'MODIFIED' }],
         tests: [{ path: 'tests/format.test.mjs', rank: 0, why: 'calls yuan' }],
         data: {
-          columns: [{ column: 'orders.total', users: ['src/report.mjs: total f1-5'], runBy: ['tests/report.test.mjs'] }],
+          columns: [
+            { column: 'orders.total', users: ['src/report.mjs: total f1-5'], runBy: ['tests/report.test.mjs'] },
+            { column: 'orders.memo', users: ['src/memo.mjs: memo f1-2'], runBy: [] },
+          ],
           tests: [{ path: 'tests/price.test.mjs', why: 'calls price, which reads orders.total' }],
         },
       }),
@@ -517,7 +560,7 @@ describe('testpace focused', () => {
     assert.equal(r.code, 0, r.out)
     assert.match(
       r.out,
-      /^fast 通过 · 用时 \d+秒\n相关测试 2 个（对比 [0-9a-f]{10}，其中 1 个跑到读这次写入的数据的代码）：\n {2}tests\/format\.test\.mjs\n {2}tests\/price\.test\.mjs\n相关测试通过 · 用时 \d+秒\n这次改动写的 orders\.total 有代码在读，选出的测试都没跑到读它们的代码。\n$/,
+      /^fast 通过 · 用时 \d+秒\n相关测试 2 个（对比 [0-9a-f]{10}，其中 1 个跑到读这次写入的数据的代码）：\n {2}tests\/format\.test\.mjs\n {2}tests\/price\.test\.mjs\n相关测试通过 · 用时 \d+秒\n这次改动写的 orders\.total 有代码在读，跑到读它们的代码的测试这次没选上，整组会跑。这次改动写的 orders\.memo 有代码在读，读它们的代码没有测试跑到。\n$/,
     )
     assert.deepEqual(runs(repo).at(-1)!.files, ['tests/format.test.mjs', 'tests/price.test.mjs'])
   })
