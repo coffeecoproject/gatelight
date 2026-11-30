@@ -19,6 +19,7 @@ export const SYNCED_FILE = `${TESTCRAFT_DIR}/defaults`
 export const DEFAULT_SINCE: Readonly<Record<string, string>> = {
   'dev-login.md': '0.16.1',
   'same-number.md': '0.22.2',
+  'undo-chain.md': '0.40.14',
 }
 
 export interface MissingDefault {

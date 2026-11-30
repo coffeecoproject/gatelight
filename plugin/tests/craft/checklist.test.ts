@@ -178,6 +178,78 @@ describe('默认清单条目', () => {
     }
   })
 
+  describe('undo-chain（往回走的动作）', () => {
+    /** 放好 undo-chain 条目、各种后缀的文件都先提交一版的仓库；改哪个文件写成哪样，返回 checklist 的输出。 */
+    const repo = sampleRepo(root => {
+      write(root, '.testcraft/checklist/undo-chain.md', readFileSync(join(DEFAULTS, 'undo-chain.md'), 'utf8'))
+      for (const ext of ['ts', 'js', 'mjs', 'py', 'go', 'java', 'sql', 'tsx']) write(root, `src/undo.${ext}`, 'base\n')
+    })
+    const changed = (path: string, line: string): string => {
+      for (const ext of ['ts', 'js', 'mjs', 'py', 'go', 'java', 'sql', 'tsx']) write(repo, `src/undo.${ext}`, 'base\n')
+      write(repo, path, `base\n${line}\n`)
+      return testcraft(repo, ['checklist']).out
+    }
+
+    test('后台代码（.ts/.js/.mjs/.py/.go/.java/.sql）增删的行里出现往回走的词：命中', () => {
+      const hits: Array<[string, string]> = [
+        ['src/undo.ts', "order.status = '已作废'"],
+        ['src/undo.py', "STATUS = '撤回'"],
+        ['src/undo.go', 'state := "停用"'],
+        ['src/undo.java', 'String s = "暂停";'],
+        ['src/undo.sql', "UPDATE entry SET note = '冲掉';"],
+        ['src/undo.ts', 'export async function cancelOrder() {}'],
+        ['src/undo.js', 'const canCancel = true'],
+        ['src/undo.mjs', 'export const onCancel = () => {}'],
+        ['src/undo.ts', 'const isVoid = false'],
+        ['src/undo.sql', 'ALTER TABLE orders ADD COLUMN voidedAt timestamp;'],
+        ['src/undo.ts', 'const voidReason = null'],
+        ['src/undo.ts', "type S = 'open' | 'void'"],
+        ['src/undo.java', 'void reverseEntry() {}'],
+        ['src/undo.ts', 'export function markReversed() {}'],
+        ['src/undo.py', "if status == 'terminated': pass"],
+        ['src/undo.go', 'const withdrawn = "withdrawn"'],
+        ['src/undo.ts', 'const rejectReason = ""'],
+        ['src/undo.js', 'const isRejected = false'],
+        ['src/undo.ts', 'export function sendBack() {}'],
+        ['src/undo.py', 'def undo(): pass'],
+        ['src/undo.ts', 'export function reopen() {}'],
+        ['src/undo.go', 'func suspend() {}'],
+      ]
+      for (const [path, line] of hits) assert.match(changed(path, line), /· undo-chain/, `${path}：${line}`)
+    })
+
+    test('长得像、不是往回走的：TS 的 void 关键字、数组 reverse、事务 rollback、terminal、avoid 不命中', () => {
+      const lookalikes = [
+        'export async function save(): Promise<void> {}',
+        'function log(): void {}',
+        'const nothing = void 0',
+        'const list = [1, 2].reverse()',
+        'await tx.rollback()',
+        "await db.query('ROLLBACK')",
+        "const terminal = 'tty'",
+        'export function openTerminal() {}',
+        "// avoid double counting",
+      ]
+      for (const line of lookalikes) assert.doesNotMatch(changed('src/undo.ts', line), /· undo-chain/, line)
+    })
+
+    test('页面文件（.tsx）里写取消（比如弹窗按钮）不命中，同样的字写在 .ts 里命中', () => {
+      const line = "export const label = '取消'"
+      assert.doesNotMatch(changed('src/undo.tsx', line), /· undo-chain/)
+      assert.match(changed('src/undo.ts', line), /· undo-chain/)
+    })
+  })
+
+  test('undo-chain 是 0.40.14 加的：.testcraft/defaults 记 0.40.13、项目里没有 undo-chain.md 的点名，记 0.40.14 的不点名', () => {
+    const before = sampleRepo(dir => write(dir, '.testcraft/defaults', '0.40.13\n'))
+    for (const [where, out] of told(before)) {
+      assert.match(out, named('undo-chain.md'), where)
+      assert.doesNotMatch(out, /same-number|dev-login/, `${where}：更早加的不点名`)
+    }
+    const synced = sampleRepo(dir => write(dir, '.testcraft/defaults', '0.40.14\n'))
+    for (const [where, out] of told(synced)) assert.doesNotMatch(out, /undo-chain/, where)
+  })
+
   test('没有 .testcraft/defaults、或写的不是版本号：当作一条都没补过，项目没有的默认条目都点名', () => {
     for (const setup of [undefined, (dir: string) => write(dir, '.testcraft/defaults', 'v0.22\n')]) {
       const repo = sampleRepo(setup)
