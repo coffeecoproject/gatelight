@@ -59,12 +59,45 @@ describe('hooks', () => {
     const item = /^3\. .*$/m.exec(told)?.[0] ?? ''
     assert.match(item, /以测试名为准/)
     assert.match(item, /不留记录（方案、设计、说明）：规则在测试里/)
-    assert.match(item, /为什么这样定、否掉的做法、用户拍板的、还没定的写进做这件事的提交说明/)
+    assert.match(item, /为什么这样定、否掉的做法、用户拍板的写进做这件事的提交说明；还没定的/)
+    assert.doesNotMatch(item, /用户拍板的、还没定的写进做这件事的提交说明/)
     assert.match(item, /AI 很可能好心改掉、测试又守不住的地方，在那段代码旁边留一句为什么/)
     assert.match(item, /方案只在分支上讨论时写，合并时写进提交说明、删掉文件。/)
     assert.doesNotMatch(item, /会被拦/)
     assert.match(item, /先看那几行的提交说明（git log -L、git blame）/)
     assert.doesNotMatch(item, /设计文档只写/)
+  })
+
+  test('会话开始：还没定的写进 .testcraft/pending.md，一条一个问题，写现在照什么做、要定的是什么；碰到照现在的做；用户定了删掉那条、规则写进测试', () => {
+    const told = hook(sampleRepo(), 'SessionStart')?.hookSpecificOutput.additionalContext
+    const item = /^3\. .*$/m.exec(told)?.[0] ?? ''
+    assert.match(item, /还没定的（用户还没决定的，和自己先定了、等用户确认的，只收钱、权限、状态与数据这类要用户取舍的）写进 \.testcraft\/pending\.md/)
+    assert.match(item, /一条一个问题，写现在照什么做、要定的是什么，不写已定的规则和来历/)
+    assert.match(item, /碰到条目里的问题照现在的做，不自己换定法/)
+    assert.match(item, /用户定了就删掉那条、规则写进测试/)
+  })
+
+  test('会话开始：pending.md 里有几条 `## ` 标题就说还没定的有几条、指向文件、改到相关的地方先看一眼，只说条数不列标题；一级标题不算', () => {
+    const repo = sampleRepo(dir =>
+      write(dir, '.testcraft/pending.md', '# 还没定的\n\n## 结算过的项目能不能撤销？\n现在照：不能撤\n要定的：分红要不要冲回\n\n## 超额退款要不要拦？\n现在照：拦\n要定的：拦到多少\n'),
+    )
+    const told = hook(repo, 'SessionStart')?.hookSpecificOutput.additionalContext as string
+    assert.match(told, /还没定的有 2 条（\.testcraft\/pending\.md），改到相关的地方先看一眼/)
+    assert.doesNotMatch(told, /结算过的项目能不能撤销|超额退款要不要拦/)
+  })
+
+  test('会话开始：没有 pending.md、或里面一条 `## ` 都没有：不提还没定的有几条', () => {
+    for (const setup of [undefined, (dir: string) => write(dir, '.testcraft/pending.md', '# 还没定的\n\n暂时没有。\n')]) {
+      const told = hook(sampleRepo(setup), 'SessionStart')?.hookSpecificOutput.additionalContext as string
+      assert.match(told, /用 testcraft 管测试的写法/)
+      assert.doesNotMatch(told, /还没定的有/)
+    }
+  })
+
+  test('会话开始：没接入 testcraft（没有 .testcraft/）的仓库不提 testcraft，也不提还没定的', () => {
+    const outside = sampleRepo(dir => rmSync(join(dir, '.testcraft'), { recursive: true }))
+    const told = hook(outside, 'SessionStart')?.hookSpecificOutput.additionalContext as string
+    assert.doesNotMatch(told, /testcraft|还没定的/)
   })
 
   test('停止门：这个会话加了测试、跳过了测试、删了测试、改到了清单条目，都不拦，不要求证明或写下什么', () => {

@@ -8,13 +8,13 @@ import { openRepo } from '../base/repo.ts'
 import { VERSION } from '../base/version.ts'
 import { open, type Snapshot } from './change.ts'
 import { baseChecklist, changedChecklist, hitsOf } from './checklist.ts'
-import { CHECKLIST_DIR, RULES_DIR } from './config.ts'
+import { CHECKLIST_DIR, PENDING_FILE, pendingTitles, RULES_DIR } from './config.ts'
 import { missingText } from './defaults.ts'
 
 const USAGE = `用法：
   testcraft checklist 清单（.testcraft/checklist/）里这次改动命中的条目和各条怎么查：按条目查一遍。
                       这次加、改的条目写得不对的会指出来，没改对不算通过（testpace full 里的一段，接入了的仓库自动跑）
-  testcraft status    这次改动命中的清单条目、暂定的规则`
+  testcraft status    这次改动命中的清单条目、暂定的规则、还没定的`
 
 /** 退出码用底座的：0 通过；1 没通过；2 用法、配置或环境问题。 */
 
@@ -77,6 +77,8 @@ function status(s: Snapshot): number {
   if (missing) lines.push(missing)
   const rules = listRules(s.root)
   lines.push(rules.length ? `暂定的规则和记过的 bug（${RULES_DIR}/）：\n${rules.map(rule => `  - ${rule}`).join('\n')}` : '暂定的规则和记过的 bug：没有')
+  const pending = pendingTitles(s.root)
+  lines.push(pending.length ? `还没定的（${PENDING_FILE}）：${pending.length} 条\n${pending.map(title => `  - ${title}`).join('\n')}` : '还没定的：没有')
   console.log(lines.join('\n'))
   return EXIT.ok
 }
