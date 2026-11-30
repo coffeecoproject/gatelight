@@ -2,7 +2,7 @@
 // 找命令、版本下限、出了问题怎么说都在那一处；这里读不到要的字段，就按版本太旧说。
 // LayerMap 用不了时检查算没做完，不算通过（check.ts）。
 
-import { layermap, LAYERMAP_COMMAND, LAYERMAP_MINIMUM, tooOld } from '../base/layermap.ts'
+import { layermap, LAYERMAP_COMMAND, LAYERMAP_MINIMUM, type LayermapRun, tooOld } from '../base/layermap.ts'
 
 const TOO_OLD = tooOld().problem
 const MISSING = `没找到 layermap 命令：modwall 用 LayerMap 读代码里的 import，要装 LayerMap 插件（${LAYERMAP_MINIMUM} 以上），开新会话后在 Bash 里再跑；${LAYERMAP_COMMAND}`
@@ -27,6 +27,8 @@ export interface UnresolvedFact {
 export interface ProjectImports {
   imports: ImportFact[]
   unresolved: UnresolvedFact[]
+  /** 读出这些 import 的 LayerMap（0.1.60 起的输出里才有）。 */
+  ranBy?: LayermapRun
 }
 
 /** 这次改动（和分叉点比）增删的关系。 */
@@ -50,7 +52,7 @@ export type Result<T> = { ok: true; value: T } | { ok: false; problem: string }
 /** 外部包和语言自带的库：忽略。其余原因（含以后新加的）都当成可能是项目自己的。 */
 const EXTERNAL = new Set(['OUTSIDE_SOURCE_CONTEXT', 'DECLARATION_NOT_AVAILABLE', 'COMPILER_LIBRARY'])
 
-function run(root: string, args: string[]): Result<unknown> {
+function run(root: string, args: string[]): { ok: true; value: unknown; ranBy?: LayermapRun } | { ok: false; problem: string } {
   const answer = layermap(root, args)
   if (answer.ok) return answer
   if (answer.kind === 'missing') return { ok: false, problem: MISSING }
@@ -89,7 +91,7 @@ export function readImports(root: string): Result<ProjectImports> {
       : undefined,
   )
   if (!imports || !unresolved) return { ok: false, problem: TOO_OLD }
-  return { ok: true, value: { imports, unresolved } }
+  return { ok: true, value: { imports, unresolved, ...(out.ranBy ? { ranBy: out.ranBy } : {}) } }
 }
 
 /** 这次改动（和 base 比，含未提交的）增删的关系。 */

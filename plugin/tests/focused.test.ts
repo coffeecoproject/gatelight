@@ -452,6 +452,29 @@ describe('testpace focused', () => {
     assert.deepEqual(runs(repo).map(run => run.kind), ['fast'])
   })
 
+  test('testpace.json 固定了 LayerMap 版本、layermap 说跑的不是这一版或没说版本（旧启动器）：不跑相关测试，说启动器太旧，建议跑整组；说的是这一版时照常选测', () => {
+    const repo = sampleRepo()
+    setConfig(repo, { layermap: '0.1.60' })
+    commit(repo, '固定 LayerMap')
+    writeFileSync(join(repo, 'src', 'format.mjs'), 'export function yuan(amount) {\n  return `¥${amount.toFixed(2)}`\n}\n// 改过\n')
+    const ranBy = (version: string): LayermapCheck => ({ layermap: { version, analyzer: 'typescript', schema: 1 }, ...FORMAT_CHANGE }) as LayermapCheck
+
+    const unsaid = testpace(repo, ['focused'], fakeLayermap(FORMAT_CHANGE).env)
+    assert.equal(unsaid.code, 4, unsaid.out)
+    assert.ok(unsaid.out.includes('\n建议跑整组（testpace full）：testpace.json 固定用 LayerMap 0.1.60，跑的却是没说版本的旧版：layermap 命令的启动器太旧，不认固定的版本。'), unsaid.out)
+    assert.doesNotMatch(unsaid.out, /相关测试/)
+
+    const other = testpace(repo, ['focused'], fakeLayermap(ranBy('0.1.61')).env)
+    assert.equal(other.code, 4, other.out)
+    assert.ok(other.out.includes('\n建议跑整组（testpace full）：testpace.json 固定用 LayerMap 0.1.60，跑的却是 0.1.61：layermap 命令的启动器太旧'), other.out)
+    assert.doesNotMatch(other.out, /相关测试/)
+    assert.deepEqual(runs(repo).map(run => run.kind), ['fast', 'fast'])
+
+    const same = testpace(repo, ['focused'], fakeLayermap(ranBy('0.1.60')).env)
+    assert.equal(same.code, 0, same.out)
+    assert.match(same.out, /相关测试 1 个[^\n]*\n {2}tests\/format\.test\.mjs\n相关测试通过/)
+  })
+
   test('有意偏严：这次改到的、在 tests 规则里但不按惯例命名的测试，layermap 不当相关测试、runBy 里没有它，它跑到的改动也算跑不到，在默认分支上建议跑整组', () => {
     const repo = sampleRepo()
     setConfig(repo, { tests: ['tests/**/*.test.mjs', 'checks/*.check.mjs'] })

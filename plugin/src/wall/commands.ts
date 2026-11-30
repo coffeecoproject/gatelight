@@ -7,7 +7,7 @@ import { CONTRACT_FILE, loadContract } from '../base/contract.ts'
 import { EXIT } from '../base/exit.ts'
 import { filesNow } from '../base/git.ts'
 import { matchesAny } from '../base/glob.ts'
-import { LAYERMAP_COMMAND, LAYERMAP_MINIMUM, layermapVersion } from '../base/layermap.ts'
+import { LAYERMAP_COMMAND, LAYERMAP_MINIMUM, layermapVersion, pinnedLayermap } from '../base/layermap.ts'
 import { openRepo, type Repo } from '../base/repo.ts'
 import { analyze, exitCode, formatReport, logCheck, prepare, type Report, violationLines } from './check.ts'
 import { CONFIG_PATH, MODWALL_DIR, schemeOf } from './config.ts'
@@ -18,7 +18,7 @@ import { leaveReceipt } from './receipt.ts'
 import { draftConfig } from './init.ts'
 import type { Module } from './layout.ts'
 import { configText } from './loosen.ts'
-import { checkPassed, contentKey, currentKey, layoutOf, openProject, passRecord, type Project } from './project.ts'
+import { contentKey, currentKey, layoutOf, openProject, passOf, passRecord, type Project } from './project.ts'
 import { BLOCKING_RULES, unownedFiles } from './rules.ts'
 import { openStore, type Store } from './store.ts'
 
@@ -102,7 +102,7 @@ function check(): number {
   const code = exitCode(report)
   if (code !== EXIT.ok) return code
   // 结论是按开始时的内容得出的：检查的过程中内容改过，这次不记、不算
-  if (!store.passes.saveChecked(key, () => currentKey(project.root) ?? '', passRecord(project))) {
+  if (!store.passes.saveChecked(key, () => currentKey(project.root) ?? '', passRecord(project, report.layermap))) {
     console.log('\n检查过程中内容改过（检查是按开始时的样子做的），这次的结论不算：代码不再改动时重跑 modwall check。')
     return EXIT.fail
   }
@@ -255,11 +255,14 @@ function status(): number {
     else if (report.changesProblem) lines.push(`越界：${counts.join('、')}；R4 和入口新增导出没查（这次改动增删的关系没读到）`)
     else lines.push(`越界：${counts.join('、')}；R4 提示 ${report.behavior.length}（详情跑 modwall check）`)
   }
-  lines.push(`通过记录：${checkPassed(project, store) ? '当前内容 modwall check 通过过' : '当前内容还没有通过记录（modwall check）'}`)
-  const version = layermapVersion()
+  const pass = passOf(project, store)
+  const passedBy = pass?.layermap ? `（LayerMap ${pass.layermap.version}，分析器 ${pass.layermap.analyzer}）` : ''
+  lines.push(`通过记录：${pass ? `当前内容 modwall check 通过过${passedBy}` : '当前内容还没有通过记录（modwall check）'}`)
+  const version = layermapVersion(project.root)
+  const pinned = pinnedLayermap(project.root)
   lines.push(
     version
-      ? `LayerMap：${version}${report.layermapProblem ? `，用不了：${report.layermapProblem}` : report.changesProblem ? `，layermap check 没跑成：${report.changesProblem}` : '，能用'}（最低 ${LAYERMAP_MINIMUM}）`
+      ? `LayerMap：${version}${pinned ? `（testpace.json 固定用 ${pinned}）` : ''}${report.layermapProblem ? `，用不了：${report.layermapProblem}` : report.changesProblem ? `，layermap check 没跑成：${report.changesProblem}` : '，能用'}（最低 ${LAYERMAP_MINIMUM}）`
       : `LayerMap：没找到 layermap 命令，要装 LayerMap 插件（${LAYERMAP_MINIMUM} 以上）；${LAYERMAP_COMMAND}`,
   )
   lines.push(...testpaceStatus(project, report.layout !== undefined && report.layout.databases.length > 0))

@@ -5,12 +5,18 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { defaultBranch, fileAt, refTip } from './git.ts'
 import { modules } from './module.ts'
+import { compareVersions } from './version.ts'
 
 export const CONTRACT_FILE = 'testpace.json'
+
+/** LayerMap 从这一版起认 LAYERMAP_VERSION、在输出里说是哪一版跑的：固定的版本要不低于它，才核对得了。 */
+const LAYERMAP_PINNABLE = '0.1.60'
 
 export interface Contract {
   /** 这份约定里写的、不影响结果的路径规则。文件写坏了读不出来时为空（按没有 ignore 算：要内容完全一致的通过记录）。判断时认哪些见 effectiveIgnore。 */
   ignore: string[]
+  /** 检查用的 LayerMap 版本（"layermap"）；没写时跟着本机的版本走。哪一份约定里的算数见 base/layermap.ts。 */
+  layermap?: string
   /** 文件的内容；不是合法的 JSON 对象时没有。 */
   raw?: Record<string, unknown>
   /** 约定的问题：格式不对、未知字段、ignore 写错，和各模块对自己字段的检查。有问题时整组跑不了。 */
@@ -77,7 +83,7 @@ export function parseContract(raw: unknown): Contract {
   }
   const record = raw as Record<string, unknown>
   const problems: string[] = []
-  const known = new Set(['ignore', ...modules().flatMap(module => module.fields ?? [])])
+  const known = new Set(['ignore', 'layermap', ...modules().flatMap(module => module.fields ?? [])])
   for (const key of Object.keys(record)) {
     if (!known.has(key)) problems.push(`未知字段 "${key}"`)
   }
@@ -90,5 +96,11 @@ export function parseContract(raw: unknown): Contract {
       ignore = record.ignore as string[]
     }
   }
-  return { ignore, raw: record, problems }
+  let layermap: string | undefined
+  if (record.layermap !== undefined) {
+    if (typeof record.layermap !== 'string' || !/^\d+\.\d+\.\d+$/.test(record.layermap)) problems.push('"layermap" 应该是 LayerMap 的版本号，比如 "0.1.60"')
+    else if (compareVersions(record.layermap, LAYERMAP_PINNABLE) < 0) problems.push(`"layermap" 要 ${LAYERMAP_PINNABLE} 以上：更早的版本认不出固定的版本`)
+    else layermap = record.layermap
+  }
+  return { ignore, ...(layermap ? { layermap } : {}), raw: record, problems }
 }

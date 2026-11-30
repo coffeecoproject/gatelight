@@ -6,6 +6,7 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { askUser } from '../base/confirm.ts'
 import { EXIT } from '../base/exit.ts'
+import type { LayermapRun } from '../base/layermap.ts'
 import { pathsAt } from '../base/git.ts'
 import type { Repo } from '../base/repo.ts'
 import { CONFIG_PATH } from './config.ts'
@@ -41,6 +42,8 @@ export interface Report {
   overlapping: boolean
   /** layermap imports 用不了：R1、R2、R3 没查（R4 和入口清单也就没查）；R5、R6 照常查了。 */
   layermapProblem?: string
+  /** 读 import 的 LayerMap：通过记录里记下是哪一版、哪个分析器查的。 */
+  layermap?: LayermapRun
   /** 只有 layermap check 没跑成：R1–R3 照常查了，R4 和入口新增导出这次没查。只进日志和 modwall status，不进 check 的输出、不影响退出码。 */
   changesProblem?: string
   violations: Violation[]
@@ -120,6 +123,7 @@ export function analyze(project: Project, repo: Repo): Report {
   let facts: ProjectImports | undefined
   const imports = readImports(project.root)
   if (imports.ok) {
+    if (imports.value.ranBy) report.layermap = imports.value.ranBy
     const assets = withAssets(imports.value, project.files)
     facts = { imports: [...assets.imports, ...miniprogram.imports], unresolved: assets.unresolved }
     // 数据库里模块之间的引用和代码的 import 一起算环
