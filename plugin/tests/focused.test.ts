@@ -4,12 +4,12 @@ import assert from 'node:assert/strict'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, test } from 'node:test'
-import { BRANCH_CAP, fullReasons, type LayermapCheck, NEARBY_RANK, outsideNote, parseCheck, select } from '../src/pace/focused.ts'
+import { BRANCH_CAP, DATA_CAP, fullReasons, type LayermapCheck, NEARBY_RANK, outsideNote, parseCheck, select, unreadDataNote } from '../src/pace/focused.ts'
 import { matcher } from '../src/base/glob.ts'
 import { LAYERMAP_MINIMUM } from '../src/base/layermap.ts'
 import { commit, ENV, fakeLayermap, runs, sampleRepo, setConfig, sh, tempDir, testpace } from './helpers.ts'
 
-const check = (partial: Partial<LayermapCheck>): LayermapCheck => ({ files: [], tests: [], unmapped: [], incomplete: [], runBy: { changed: [], truncated: false }, ...partial })
+const check = (partial: Partial<LayermapCheck>): LayermapCheck => ({ files: [], tests: [], unmapped: [], incomplete: [], runBy: { changed: [], truncated: false }, data: { columns: [], tests: [] }, ...partial })
 
 describe('选测', () => {
   // 整组的测试：tests 规则在工作区里找到的，已删除的不在里面
@@ -145,6 +145,8 @@ describe('选测', () => {
       changed: ['src/a.ts', 't/deleted.test.ts'],
       nothingToTest: false,
       tests: ['t/a.test.ts', 't/b.test.ts', 't/s.test.ts'],
+      byData: [],
+      unreadData: [],
       indirect: 1,
       outside: [],
       unmapped: [],
@@ -310,6 +312,166 @@ describe('选测', () => {
     // 0.1.57 的输出还没有 runBy
     assert.equal(parseCheck({ files: [], tests: [], unmapped: [], incomplete: [], truncated: false }), undefined)
   })
+
+  test('layermap 的输出没有 data（0.1.60 及更早）、data 缺 tests 或 columns、字段缺 users 或 runBy 时读不出来（按版本太旧处理）', () => {
+    const base = check({})
+    assert.equal(parseCheck({ ...base, data: undefined }), undefined)
+    assert.equal(parseCheck({ ...base, data: { columns: [] } }), undefined)
+    assert.equal(parseCheck({ ...base, data: { tests: [] } }), undefined)
+    assert.equal(parseCheck({ ...base, data: { tests: [], columns: [{ column: 'orders.total', runBy: [] }] } }), undefined)
+    assert.equal(parseCheck({ ...base, data: { tests: [], columns: [{ column: 'orders.total', users: [] }] } }), undefined)
+    const full = check({ data: { tests: [], columns: [{ column: 'orders.total', users: ['src/report.ts: total f1-5'], runBy: [] }] } })
+    assert.deepEqual(parseCheck(full), full)
+  })
+
+  test('经数据读写找到的、在整组里的测试也选，排在按调用找到的相关测试后面；已经选上的不重复，整组外的不选', () => {
+    const selection = select(
+      check({
+        files: [
+          { path: 'src/a.ts', status: 'MODIFIED' },
+          { path: 't/c.test.ts', status: 'MODIFIED' },
+        ],
+        tests: [{ path: 't/a.test.ts', rank: 0, why: 'calls a' }],
+        data: {
+          columns: [],
+          tests: [
+            { path: 'x/reads.test.ts', why: 'calls readTotal, which reads orders.total' },
+            { path: 't/s.test.ts', why: 'calls readTotal, which reads orders.total' },
+            { path: 't/c.test.ts', why: 'calls listOrders, which reads orders.paid_at' },
+            { path: 't/b.test.ts', why: 'calls listOrders, which reads orders.paid_at' },
+          ],
+        },
+      }),
+      () => false,
+      suite,
+      inRules,
+    )
+    assert.ok(selection.kind === 'selected')
+    assert.deepEqual(selection.tests, ['t/a.test.ts', 't/c.test.ts', 't/s.test.ts', 't/b.test.ts'])
+    assert.deepEqual(selection.byData, ['t/s.test.ts', 't/b.test.ts'])
+    assert.equal(selection.indirect, 0)
+  })
+
+  test('在分支上经数据读写找到的测试另有 3 个名额：按调用找到的用满 8 个时照样再选，按 layermap 给的顺序取，超出的记成留给合并的；默认分支上不限', () => {
+    assert.equal(DATA_CAP, 3)
+    const calls = named('r', 9)
+    const readers = named('d', 5)
+    const pick = (...limits: [number?, number?, number?]) =>
+      select(
+        check({
+          files: [{ path: 'src/a.ts', status: 'MODIFIED' }],
+          tests: calls.map((path, i) => ({ path, rank: 2, why: `requests "POST /api/r${i}"` })),
+          data: { columns: [], tests: readers.map((path, i) => ({ path, why: `calls read${i}, which reads orders.c${i}` })) },
+        }),
+        () => false,
+        new Set([...calls, ...readers]),
+        inRules,
+        ...limits,
+      )
+    const branch = pick(NEARBY_RANK, BRANCH_CAP, DATA_CAP)
+    assert.ok(branch.kind === 'selected')
+    assert.deepEqual(branch.tests, [...calls.slice(0, 8), ...readers.slice(0, 3)])
+    assert.deepEqual(branch.byData, readers.slice(0, 3))
+    assert.equal(branch.indirect, 3)
+    const main = pick()
+    assert.ok(main.kind === 'selected')
+    assert.deepEqual(main.tests, [...calls, ...readers])
+    assert.equal(main.indirect, 0)
+  })
+
+  test('在分支上经数据读写找到的测试里，一条理由被超过 3 个测试共用时只留一个代表（layermap 给的第一个），名额凑不满也不拿它们填', () => {
+    const shared = named('d-shared', 4)
+    const selection = select(
+      check({
+        files: [{ path: 'src/a.ts', status: 'MODIFIED' }],
+        data: {
+          columns: [],
+          tests: [
+            ...shared.map(path => ({ path, why: 'calls createOrder, which reads orders.total' })),
+            { path: 't/e-own.test.ts', why: 'calls refund, which reads orders.paid_at' },
+          ],
+        },
+      }),
+      () => false,
+      new Set([...shared, 't/e-own.test.ts']),
+      inRules,
+      NEARBY_RANK,
+      BRANCH_CAP,
+      DATA_CAP,
+    )
+    assert.ok(selection.kind === 'selected')
+    assert.deepEqual(selection.byData, ['t/d-shared-01.test.ts', 't/e-own.test.ts'])
+    assert.equal(selection.indirect, 3)
+  })
+
+  test('经数据读写选上的测试不用跑得到改动：改动都由按调用找到的测试跑到时，不因此建议跑整组', () => {
+    const selection = select(
+      check({
+        files: [{ path: 'src/a.ts', status: 'MODIFIED' }],
+        tests: [{ path: 't/a.test.ts', rank: 0, why: 'calls a' }],
+        runBy: { changed: [{ declaration: 'src/a.ts: a f1-3', calls: ['t/a.test.ts'], routes: [] }], truncated: false },
+        data: { columns: [], tests: [{ path: 't/b.test.ts', why: 'calls readTotal, which reads orders.total' }] },
+      }),
+      () => false,
+      suite,
+      inRules,
+    )
+    assert.ok(selection.kind === 'selected')
+    assert.deepEqual(selection.tests, ['t/a.test.ts', 't/b.test.ts'])
+    assert.deepEqual(selection.untested, { changed: [], truncated: false })
+    assert.deepEqual(fullReasons(selection), [])
+  })
+
+  test('改动写的、有代码在读的字段，选出的测试（含经数据选上的）都没跑到读它的代码时列出来并提示；只提示，不建议跑整组', () => {
+    const selection = select(
+      check({
+        files: [{ path: 'src/a.ts', status: 'MODIFIED' }],
+        tests: [
+          { path: 't/a.test.ts', rank: 0, why: 'calls a' },
+          { path: 't/c.test.ts', rank: 4, why: 'imports' },
+        ],
+        runBy: { changed: [{ declaration: 'src/a.ts: a f1-3', calls: ['t/a.test.ts'], routes: [] }], truncated: false },
+        data: {
+          columns: [
+            // 按调用选上的跑到了读者
+            { column: 'orders.total', users: ['src/report.ts: total f1-5'], runBy: ['t/a.test.ts', 't/far.test.ts'] },
+            // 经数据选上的跑到了读者
+            { column: 'orders.paid_at', users: ['src/refund.ts: refund f1-9'], runBy: ['t/b.test.ts'] },
+            // 跑到读者的测试只是间接导入，没选上
+            { column: 'orders.note', users: ['src/print.ts: print f1-4'], runBy: ['t/c.test.ts'] },
+            // 有读者，没有测试跑到它
+            { column: 'orders.memo', users: ['src/memo.ts: memo f1-2'], runBy: [] },
+            // 没有代码读
+            { column: 'orders.audit', users: [], runBy: [] },
+          ],
+          tests: [{ path: 't/b.test.ts', why: 'calls refund, which reads orders.paid_at' }],
+        },
+      }),
+      () => false,
+      suite,
+      inRules,
+    )
+    assert.ok(selection.kind === 'selected')
+    assert.deepEqual(selection.unreadData, ['orders.note', 'orders.memo'])
+    assert.equal(unreadDataNote(selection), '这次改动写的 orders.note、orders.memo 有代码在读，选出的测试都没跑到读它们的代码。')
+    assert.deepEqual(fullReasons(selection), [])
+  })
+
+  test('没选出测试时不提示没跑到读字段的代码', () => {
+    const selection = select(
+      check({
+        files: [{ path: 'src/a.ts', status: 'MODIFIED' }],
+        data: { columns: [{ column: 'orders.note', users: ['src/print.ts: print f1-4'], runBy: [] }], tests: [] },
+      }),
+      () => false,
+      suite,
+      inRules,
+    )
+    assert.ok(selection.kind === 'selected')
+    assert.deepEqual(selection.tests, [])
+    assert.deepEqual(selection.unreadData, ['orders.note'])
+    assert.equal(unreadDataNote(selection), undefined)
+  })
 })
 
 const FORMAT_CHANGE = check({
@@ -336,6 +498,28 @@ describe('testpace focused', () => {
     // 在默认分支上，对比的就是 HEAD
     const head = sh(repo, 'git rev-parse HEAD').trim()
     assert.deepEqual(layermap.calls(), [['check', '--json', '--base', head]])
+  })
+
+  test('经数据读写选上的测试跟在相关测试后面一起跑，"相关测试"一行说其中几个跑到读这次写入的数据的代码；选出的测试没跑到读某个字段的代码时只提示，退出码 0', () => {
+    const repo = sampleRepo()
+    writeFileSync(join(repo, 'src', 'format.mjs'), 'export function yuan(amount) {\n  return `¥${amount.toFixed(2)}`\n}\n// 改过\n')
+    const layermap = fakeLayermap(
+      check({
+        files: [{ path: 'src/format.mjs', status: 'MODIFIED' }],
+        tests: [{ path: 'tests/format.test.mjs', rank: 0, why: 'calls yuan' }],
+        data: {
+          columns: [{ column: 'orders.total', users: ['src/report.mjs: total f1-5'], runBy: ['tests/report.test.mjs'] }],
+          tests: [{ path: 'tests/price.test.mjs', why: 'calls price, which reads orders.total' }],
+        },
+      }),
+    )
+    const r = testpace(repo, ['focused'], layermap.env)
+    assert.equal(r.code, 0, r.out)
+    assert.match(
+      r.out,
+      /^fast 通过 · 用时 \d+秒\n相关测试 2 个（对比 [0-9a-f]{10}，其中 1 个跑到读这次写入的数据的代码）：\n {2}tests\/format\.test\.mjs\n {2}tests\/price\.test\.mjs\n相关测试通过 · 用时 \d+秒\n这次改动写的 orders\.total 有代码在读，选出的测试都没跑到读它们的代码。\n$/,
+    )
+    assert.deepEqual(runs(repo).at(-1)!.files, ['tests/format.test.mjs', 'tests/price.test.mjs'])
   })
 
   test('在工作分支上对比和默认分支的分叉点，分支上已提交的改动也算', () => {
@@ -454,23 +638,23 @@ describe('testpace focused', () => {
 
   test('testpace.json 固定了 LayerMap 版本、layermap 说跑的不是这一版或没说版本（旧启动器）：不跑相关测试，说启动器太旧，建议跑整组；说的是这一版时照常选测', () => {
     const repo = sampleRepo()
-    setConfig(repo, { layermap: '0.1.60' })
+    setConfig(repo, { layermap: '0.1.62' })
     commit(repo, '固定 LayerMap')
     writeFileSync(join(repo, 'src', 'format.mjs'), 'export function yuan(amount) {\n  return `¥${amount.toFixed(2)}`\n}\n// 改过\n')
     const ranBy = (version: string): LayermapCheck => ({ layermap: { version, analyzer: 'typescript', schema: 1 }, ...FORMAT_CHANGE }) as LayermapCheck
 
     const unsaid = testpace(repo, ['focused'], fakeLayermap(FORMAT_CHANGE).env)
     assert.equal(unsaid.code, 4, unsaid.out)
-    assert.ok(unsaid.out.includes('\n建议跑整组（testpace full）：testpace.json 固定用 LayerMap 0.1.60，跑的却是没说版本的旧版：layermap 命令的启动器太旧，不认固定的版本。'), unsaid.out)
+    assert.ok(unsaid.out.includes('\n建议跑整组（testpace full）：testpace.json 固定用 LayerMap 0.1.62，跑的却是没说版本的旧版：layermap 命令的启动器太旧，不认固定的版本。'), unsaid.out)
     assert.doesNotMatch(unsaid.out, /相关测试/)
 
     const other = testpace(repo, ['focused'], fakeLayermap(ranBy('0.1.61')).env)
     assert.equal(other.code, 4, other.out)
-    assert.ok(other.out.includes('\n建议跑整组（testpace full）：testpace.json 固定用 LayerMap 0.1.60，跑的却是 0.1.61：layermap 命令的启动器太旧'), other.out)
+    assert.ok(other.out.includes('\n建议跑整组（testpace full）：testpace.json 固定用 LayerMap 0.1.62，跑的却是 0.1.61：layermap 命令的启动器太旧'), other.out)
     assert.doesNotMatch(other.out, /相关测试/)
     assert.deepEqual(runs(repo).map(run => run.kind), ['fast', 'fast'])
 
-    const same = testpace(repo, ['focused'], fakeLayermap(ranBy('0.1.60')).env)
+    const same = testpace(repo, ['focused'], fakeLayermap(ranBy('0.1.62')).env)
     assert.equal(same.code, 0, same.out)
     assert.match(same.out, /相关测试 1 个[^\n]*\n {2}tests\/format\.test\.mjs\n相关测试通过/)
   })

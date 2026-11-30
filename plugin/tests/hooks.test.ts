@@ -59,7 +59,7 @@ function edit(repo: string, session: string, text?: string): void {
 }
 
 /** 跑一次 testpace focused：假的 layermap 给出的结果就是 layermap（默认选不出相关测试，只跑 fast）。返回它的输出。 */
-function focused(repo: string, layermap = fakeLayermap({ files: [], tests: [], unmapped: [], incomplete: [], runBy: { changed: [], truncated: false } })): { code: number | null; out: string } {
+function focused(repo: string, layermap = fakeLayermap({ files: [], tests: [], unmapped: [], incomplete: [], runBy: { changed: [], truncated: false }, data: { columns: [], tests: [] } })): { code: number | null; out: string } {
   const r = testpace(repo, ['focused'], layermap.env)
   assert.match(r.out, /^fast (通过|失败)/m, r.out)
   return r
@@ -804,6 +804,7 @@ describe('停止门', () => {
       unmapped: [],
       incomplete: [],
       runBy: { changed: [], truncated: false },
+      data: { columns: [], tests: [] },
     })
     assert.equal(focused(repo, layermap).code, 0)
     const related = runs(repo).at(-1)!

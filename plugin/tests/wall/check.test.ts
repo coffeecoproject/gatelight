@@ -392,14 +392,14 @@ describe('固定 LayerMap 版本', () => {
   }
 
   test('固定了版本、layermap 说的就是这一版：check 照常通过；status 的"通过记录"一行显示读 import 的版本和分析器，"LayerMap"一行显示固定的版本（问 --version 时带着固定的版本）', () => {
-    const repo = sampleRepo(pinned('0.1.60'))
+    const repo = sampleRepo(pinned('0.1.62'))
     const env = launcher('new')
     const r = modwall(repo, ['check'], env)
     assert.equal(r.code, 0, r.out)
     assert.match(r.out, /modwall check：通过。项目里没有越界/)
     const status = modwall(repo, ['status'], env).out
-    assert.match(status, /\n通过记录：当前内容 modwall check 通过过（LayerMap 0\.1\.60，分析器 typescript）\n/)
-    assert.match(status, new RegExp(`\nLayerMap：0\\.1\\.60（testpace\\.json 固定用 0\\.1\\.60），能用（最低 ${LAYERMAP_MINIMUM.replaceAll('.', '\\.')}）\n`))
+    assert.match(status, /\n通过记录：当前内容 modwall check 通过过（LayerMap 0\.1\.62，分析器 typescript）\n/)
+    assert.match(status, new RegExp(`\nLayerMap：0\\.1\\.62（testpace\\.json 固定用 0\\.1\\.62），能用（最低 ${LAYERMAP_MINIMUM.replaceAll('.', '\\.')}）\n`))
   })
 
   test('没固定版本：不带 LAYERMAP_VERSION，跟着本机的版本跑；通过记录照样记下那一版和分析器，输出里没说的不记；"LayerMap"一行不提固定', () => {
@@ -417,16 +417,16 @@ describe('固定 LayerMap 版本', () => {
   })
 
   test('固定了版本、layermap 说跑的不是这一版或没说版本（旧启动器不认固定的版本）：LayerMap 算用不了，R1–R4 没查，不算通过，不记通过记录', () => {
-    const repo = sampleRepo(pinned('0.1.60'))
+    const repo = sampleRepo(pinned('0.1.62'))
     for (const [kind, said] of [['ignores', ' 0.1.61'], ['old', '没说版本的旧版']] as const) {
       const env = launcher(kind)
       const r = modwall(repo, ['check'], env)
       assert.equal(r.code, 2, r.out)
       assert.match(r.out, /modwall check：没通过，LayerMap 用不了，R1、R2、R3、R4 和入口新增导出都没查/)
-      assert.ok(r.out.includes(`testpace.json 固定用 LayerMap 0.1.60，跑的却是${said}：layermap 命令的启动器太旧，不认固定的版本。`), r.out)
+      assert.ok(r.out.includes(`testpace.json 固定用 LayerMap 0.1.62，跑的却是${said}：layermap 命令的启动器太旧，不认固定的版本。`), r.out)
       const status = modwall(repo, ['status'], env).out
       assert.match(status, /当前内容还没有通过记录/)
-      assert.match(status, /\nLayerMap：0\.1\.61（testpace\.json 固定用 0\.1\.60），用不了：testpace\.json 固定用 LayerMap 0\.1\.60，跑的却是/)
+      assert.match(status, /\nLayerMap：0\.1\.61（testpace\.json 固定用 0\.1\.62），用不了：testpace\.json 固定用 LayerMap 0\.1\.62，跑的却是/)
     }
   })
 })
