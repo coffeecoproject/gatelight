@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 import '../src/modules.ts'
 import { commandWord, parseConfig } from '../src/pace/config.ts'
+import { parseContract } from '../src/base/contract.ts'
 import { findCoverage } from '../src/base/coverage.ts'
 import { cleanLines, failureExcerpt } from '../src/base/excerpt.ts'
 import { duration } from '../src/base/format.ts'
@@ -75,6 +76,31 @@ describe('配置', () => {
     ])
     assert.deepEqual(parseConfig({ fast: 'a', files: 'b', full: 'c', tests: [] }).problems, ['"tests" 应该是路径规则的非空字符串数组，以 ! 开头的是排除'])
     assert.deepEqual(parseConfig({ fast: 'a', files: 'b', full: 'c', tests: ['!e2e/**'] }).problems, ['"tests" 里至少要有一条不以 ! 开头的规则'])
+  })
+
+  test('"layermap" 写成 x.y.z、不低于 0.1.60 时认作固定的版本，不算未知字段；写成别的、或低于 0.1.60，算 testpace.json 有问题，也不当成固定了', () => {
+    const base = { fast: 'a', files: 'b', full: 'c', tests: ['**/*.test.ts'] }
+    // 按数字比，不按字符串比：0.1.100 比 0.1.60 新
+    for (const version of ['0.1.60', '0.1.100', '0.2.0', '1.0.0']) {
+      const contract = parseContract({ ...base, layermap: version })
+      assert.deepEqual(contract.problems, [], version)
+      assert.equal(contract.layermap, version)
+    }
+    assert.equal(parseContract(base).layermap, undefined)
+
+    const notVersion = '"layermap" 应该是 LayerMap 的版本号，比如 "0.1.60"'
+    for (const value of ['0.1', 'v0.1.60', '0.1.60-beta', 'latest', '', ' 0.1.60', 60, null, ['0.1.60']]) {
+      const contract = parseContract({ ...base, layermap: value })
+      assert.deepEqual(contract.problems, [notVersion], JSON.stringify(value))
+      assert.equal(contract.layermap, undefined)
+    }
+    for (const version of ['0.1.59', '0.0.99', '0.1.9']) {
+      const contract = parseContract({ ...base, layermap: version })
+      assert.deepEqual(contract.problems, ['"layermap" 要 0.1.60 以上：更早的版本认不出固定的版本'], version)
+      assert.equal(contract.layermap, undefined)
+    }
+    // 和别的问题一起报，整个文件的问题（整组据此跑不了）
+    assert.deepEqual(parseConfig({ ...base, layermap: 'latest', ignroe: [] }).problems, ['未知字段 "ignroe"', notVersion])
   })
 
   test('命令的第一个词跳过环境变量赋值', () => {

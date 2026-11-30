@@ -6,6 +6,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { currentBranch, fileNow, filesNow, forkPoint } from '../base/git.ts'
 import { judgingFile } from '../base/judging.ts'
+import type { LayermapRun } from '../base/layermap.ts'
 import { hash } from '../base/records.ts'
 import { type Config, CONFIG_PATH, joined, MODWALL_DIR, parseConfig, readConfig } from './config.ts'
 import { isCode, isTest } from './files.ts'
@@ -67,7 +68,7 @@ const MATTERS = (path: string): boolean =>
 
 /**
  * 当前内容的摘要：影响检查结果的文件。通过记录按它记。
- * 不含分叉点上的配置：检查过不过和分叉点有关的只有放宽项，记在通过记录里（checkPassed）。含了的话，
+ * 不含分叉点上的配置：检查过不过和分叉点有关的只有放宽项，记在通过记录里（passOf）。含了的话，
  * 分支改过配置、快进到默认分支后分叉点变成自己，合并前刚通过的记录就对不上了。
  */
 export function contentKey(project: Project): string {
@@ -83,19 +84,19 @@ export function contentKey(project: Project): string {
   return hash(...parts)
 }
 
-/** 检查通过时要记的：通过时和分叉点比出来的放宽项（都经用户同意过，不然过不了）。 */
-export function passRecord(project: Project): PassRecord {
-  return { at: Date.now(), loosening: looseningItems(project.before.config, project.now).map(item => item.text) }
+/** 检查通过时要记的：通过时和分叉点比出来的放宽项（都经用户同意过，不然过不了），和查的 LayerMap。 */
+export function passRecord(project: Project, layermap: LayermapRun | undefined): PassRecord {
+  return { at: Date.now(), loosening: looseningItems(project.before.config, project.now).map(item => item.text), ...(layermap ? { layermap } : {}) }
 }
 
 /**
- * 当前内容 modwall check 通过过：有这份内容的通过记录，现在和分叉点比出来的放宽项都在通过时那一组里。
+ * 当前内容 modwall check 通过过的那条记录（没有为 undefined）：有这份内容的通过记录，现在和分叉点比出来的放宽项都在通过时那一组里。
  * 分叉点挪了（快进、合进默认分支）放宽项只会少；多出来的没经用户同意，要重跑。
  */
-export function checkPassed(project: Project, store: Store): boolean {
+export function passOf(project: Project, store: Store): PassRecord | undefined {
   const record = store.passes.get(contentKey(project))
-  if (!record) return false
-  return looseningItems(project.before.config, project.now).every(item => record.loosening.includes(item.text))
+  if (!record) return undefined
+  return looseningItems(project.before.config, project.now).every(item => record.loosening.includes(item.text)) ? record : undefined
 }
 
 /** 这个仓库现在的内容摘要（重新打开一遍）；没接入时为 undefined。写通过记录前用它核对内容没变。 */

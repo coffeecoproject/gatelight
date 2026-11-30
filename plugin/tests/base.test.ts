@@ -16,7 +16,7 @@ import { layermap, LAYERMAP_MINIMUM } from '../src/base/layermap.ts'
 import { ModuleRecords } from '../src/base/records.ts'
 import { openRepo, type Repo } from '../src/base/repo.ts'
 import { PLUGIN_NAME } from '../src/base/version.ts'
-import { commit, ENV, sampleRepo, sh, tempDir, userAgrees } from './helpers.ts'
+import { commit, ENV, sampleRepo, setConfig, sh, tempDir, userAgrees, withEnv } from './helpers.ts'
 
 const head = (repo: string): string => sh(repo, 'git rev-parse HEAD').trim()
 
@@ -511,17 +511,33 @@ describe('调 LayerMap', () => {
     return dir
   }
 
-  /** 调的时候把 PATH 换成只有这个目录（加上 node 和系统命令）。 */
-  function ask(dir: string | undefined, args: string[]): ReturnType<typeof layermap> {
-    const repo = sampleRepo()
+  /** 调的时候把 PATH 换成只有这个目录（加上 node 和系统命令），本进程的环境里不带 LAYERMAP_VERSION。 */
+  function ask(dir: string | undefined, args: string[], repo: string = sampleRepo()): ReturnType<typeof layermap> {
     const node = sh(repo, 'dirname "$(command -v node)"').trim()
-    const saved = process.env.PATH
-    process.env.PATH = [...(dir ? [dir] : []), node, '/usr/bin', '/bin'].join(':')
-    try {
-      return layermap(repo, args)
-    } finally {
-      process.env.PATH = saved
-    }
+    return withEnv({ PATH: [...(dir ? [dir] : []), node, '/usr/bin', '/bin'].join(':'), LAYERMAP_VERSION: undefined }, () => layermap(repo, args))
+  }
+
+  /**
+   * 0.1.60 起的 layermap：输出最前面说是哪一版跑的（said：照 LAYERMAP_VERSION 跑那一版，没给时是本机的 0.1.61）；
+   * 另把收到的 LAYERMAP_VERSION 写进 env（没收到为 null）。
+   */
+  function pinnable(said = 'process.env.LAYERMAP_VERSION ?? "0.1.61"'): string {
+    return fake(`process.stdout.write(JSON.stringify({ layermap: { version: ${said}, analyzer: "typescript", schema: 1 }, env: process.env.LAYERMAP_VERSION ?? null }))`)
+  }
+
+  /** 示例项目副本，默认分支上的 testpace.json 固定了 LayerMap 的版本。 */
+  function pinnedRepo(version: string): string {
+    const repo = sampleRepo()
+    setConfig(repo, { layermap: version })
+    commit(repo, '固定 LayerMap')
+    return repo
+  }
+
+  /** layermap 收到的 LAYERMAP_VERSION（没收到为 null）。 */
+  function envSeen(repo: string): unknown {
+    const answer = ask(pinnable(), ['check', '--json'], repo)
+    assert.ok(answer.ok, JSON.stringify(answer))
+    return (answer.value as { env: unknown }).env
   }
 
   test('跑成了给出它输出的 JSON；在仓库根目录跑，参数原样带上', () => {
@@ -542,6 +558,55 @@ describe('调 LayerMap', () => {
     assert.deepEqual(ask(fake('console.error("Usage: layermap <command>"); process.exit(2)'), ['imports', '--json']), old)
     // 输出不是 JSON
     assert.deepEqual(ask(fake('console.log("3 files changed")'), ['check', '--json']), old)
+  })
+
+  test('没固定版本：不带 LAYERMAP_VERSION，跟着本机的 layermap 跑；输出里说了是哪一版、哪个分析器跑的，答案里带上（ranBy）', () => {
+    assert.deepEqual(ask(pinnable(), ['check', '--json']), {
+      ok: true,
+      value: { layermap: { version: '0.1.61', analyzer: 'typescript', schema: 1 }, env: null },
+      ranBy: { version: '0.1.61', analyzer: 'typescript' },
+    })
+  })
+
+  test('固定了版本：带着 LAYERMAP_VERSION=那个版本跑；layermap 说跑的就是这一版时照常给出结果', () => {
+    assert.deepEqual(ask(pinnable(), ['check', '--json'], pinnedRepo('0.1.60')), {
+      ok: true,
+      value: { layermap: { version: '0.1.60', analyzer: 'typescript', schema: 1 }, env: '0.1.60' },
+      ranBy: { version: '0.1.60', analyzer: 'typescript' },
+    })
+  })
+
+  test('固定了版本、layermap 说跑的是别的版本，或输出里没有 layermap 字段（旧启动器不认 LAYERMAP_VERSION）：拿不到结果，说是启动器太旧', () => {
+    const repo = pinnedRepo('0.1.60')
+    const other = ask(pinnable('"0.1.61"'), ['check', '--json'], repo)
+    assert.ok(!other.ok && other.kind === 'old', JSON.stringify(other))
+    assert.ok(other.problem.startsWith('testpace.json 固定用 LayerMap 0.1.60，跑的却是 0.1.61：layermap 命令的启动器太旧，不认固定的版本。升级一次 LayerMap 插件'), other.problem)
+
+    const unsaid = ask(fake('process.stdout.write(JSON.stringify({ files: [] }))'), ['check', '--json'], repo)
+    assert.ok(!unsaid.ok && unsaid.kind === 'old', JSON.stringify(unsaid))
+    assert.ok(unsaid.problem.startsWith('testpace.json 固定用 LayerMap 0.1.60，跑的却是没说版本的旧版：layermap 命令的启动器太旧，不认固定的版本。'), unsaid.problem)
+  })
+
+  test('用分叉点那份 testpace.json 固定的版本：分支上改、删、加 "layermap"（提交了或没提交）这次都不算，合并后才生效', () => {
+    const repo = pinnedRepo('0.1.60')
+    sh(repo, 'git checkout -q -b feature')
+    setConfig(repo, { layermap: '0.1.61' })
+    assert.equal(envSeen(repo), '0.1.60', '没提交的改动不算')
+    commit(repo, '改固定的版本')
+    assert.equal(envSeen(repo), '0.1.60', '分支上提交了也不算')
+    const config = JSON.parse(readFileSync(join(repo, 'testpace.json'), 'utf8'))
+    delete config.layermap
+    writeFileSync(join(repo, 'testpace.json'), JSON.stringify(config))
+    assert.equal(envSeen(repo), '0.1.60', '分支上删了也照旧固定')
+
+    // 分叉点那份没写：不固定，分支上加的这次不算；合进默认分支后才生效
+    const unpinned = sampleRepo()
+    sh(unpinned, 'git checkout -q -b feature')
+    setConfig(unpinned, { layermap: '0.1.61' })
+    commit(unpinned, '固定 LayerMap')
+    assert.equal(envSeen(unpinned), null)
+    sh(unpinned, 'git checkout -q main && git merge -q --ff-only feature')
+    assert.equal(envSeen(unpinned), '0.1.61')
   })
 })
 
