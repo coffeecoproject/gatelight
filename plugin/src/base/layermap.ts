@@ -14,7 +14,7 @@ import { contractAt } from './contract.ts'
 import { forkPoint } from './git.ts'
 import { compareVersions } from './version.ts'
 
-export const LAYERMAP_MINIMUM = '0.1.58'
+export const LAYERMAP_MINIMUM = '0.1.61'
 
 /**
  * 插件不把命令放进 PATH 的地方怎么有 layermap 命令：Claude Code 把 LayerMap 插件的命令放进它跑命令的 PATH，

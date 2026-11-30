@@ -2,6 +2,8 @@
 // 再按它给的每处改动由哪些测试跑到（runBy），看选出的测试跑不跑得到每处改动，判断选得靠不靠得住。靠不住的时候不假装选准了，提示跑整组。
 // layermap 按命名惯例认测试，和项目的 tests 规则不一定一致：规则排除的、规则外的练习脚本它也会给，
 // 规则里不按惯例命名的它认不出。哪些算测试以 tests 规则为准，和整组一致。
+// 改动写进数据库的字段，有不调用改动、只读这些字段的代码（data），跑到它们的测试也选，排在相关测试后面、另给名额。
+// 它们不进"跑不跑得到改动"的判断：读字段的代码不一定受这次改动影响，选出的测试都没跑到读某个字段的代码时只提示（unreadData），不当成要跑整组的理由。
 
 import { layermap, LAYERMAP_COMMAND, type LayermapFailure, tooOld } from '../base/layermap.ts'
 
@@ -20,6 +22,8 @@ export const NEARBY_RANK = 3
 export const BRANCH_CAP = 8
 /** rank 在这以下的是调用改动的测试：一定跑得到改动，不看它的理由被多少个测试共用。 */
 export const CALLS_RANK = 1
+/** 在分支上，跑到读改动写的字段的代码的测试，BRANCH_CAP 之外最多再选几个文件（怎么取见 nearest）。默认分支上不限。 */
+export const DATA_CAP = 3
 
 /** layermap check --json 里 testpace 用到的部分。 */
 export interface LayermapCheck {
@@ -29,6 +33,17 @@ export interface LayermapCheck {
   /** 检查自己没做完的地方（追踪到上限、搜索超时、路径读不了等），漏掉的测试可能就在那里。layermap 0.1.41 起。 */
   incomplete: string[]
   runBy: RunBy
+  data: DataImpact
+}
+
+/**
+ * 改动写的（或改的迁移动到的）字段和表，读它们的代码（users），和跑到这些代码的测试（近的在前）。
+ * tests 不跑改动，读的是改动留在数据库里的东西；已经在相关测试里的 layermap 不再列。
+ * columns 的 runBy 是每个字段跑到读它的代码的全部测试，相关测试也算在内。layermap 0.1.61 起。
+ */
+export interface DataImpact {
+  columns: Array<{ column: string; users: string[]; runBy: string[] }>
+  tests: Array<{ path: string; why: string }>
 }
 
 /**
@@ -56,6 +71,10 @@ export type Selection =
       /** 改动只涉及 ignore 路径和整组不跑的测试（规则外的、删掉的），也没有整组的测试和它们相关：不用跑测试。 */
       nothingToTest: boolean
       tests: string[]
+      /** tests 里经数据读写选上的：跑到读改动写的字段的代码。 */
+      byData: string[]
+      /** 改动写的、有代码在读的字段，选出的测试却都没跑到读它的代码。只提示。 */
+      unreadData: string[]
       /** 整组里和改动有关、却没选上的测试文件数（间接导入的；在分支上还有同模块、同目录的，超出个数上限的，和理由被太多测试共用、没当上代表的）。 */
       indirect: number
       /** layermap 认为相关、但不在 tests 规则里的测试文件，没选。 */
@@ -74,6 +93,9 @@ export function parseCheck(value: unknown): LayermapCheck | undefined {
   if (!Array.isArray(value.files) || !Array.isArray(value.tests) || !Array.isArray(value.unmapped) || !Array.isArray(value.incomplete)) return undefined
   const runBy = value.runBy
   if (!isRecord(runBy) || !Array.isArray(runBy.changed) || typeof runBy.truncated !== 'boolean') return undefined
+  const data = value.data
+  if (!isRecord(data) || !Array.isArray(data.tests) || !Array.isArray(data.columns)) return undefined
+  if (!data.columns.every(item => isRecord(item) && Array.isArray(item.users) && Array.isArray(item.runBy))) return undefined
   return value as unknown as LayermapCheck
 }
 
@@ -116,6 +138,7 @@ function nearest(candidates: LayermapCheck['tests'], cap: number): string[] {
  * 选 layermap 给的相关测试里在整组的，再加上这次改到、在整组里的测试文件（不按惯例命名的 layermap 认不出）。
  * limit 是选到哪一档为止（不含）：默认分支上是 INDIRECT_RANK，分支上是 NEARBY_RANK。
  * cap 是这次改到的测试以外最多再选几个文件（怎么取见 nearest）：默认分支上不限，分支上是 BRANCH_CAP。
+ * dataCap 是经数据读写找到的测试（check.data.tests）在这之外最多再选几个，取法同 nearest：默认分支上不限，分支上是 DATA_CAP。
  */
 export function select(
   check: LayermapCheck,
@@ -124,13 +147,24 @@ export function select(
   inRules: (path: string) => boolean,
   limit: number = INDIRECT_RANK,
   cap: number = Infinity,
+  dataCap: number = Infinity,
 ): Selection {
   const changed = check.files.map(file => file.path)
   const related = check.tests.filter(test => test.rank < limit).map(test => test.path)
   // 这次改到的测试都跑；其余相关的最多再取 cap 个
   const mine = new Set(changed.filter(path => suite.has(path)))
   const kept = new Set([...mine, ...nearest(check.tests.filter(test => test.rank < limit && suite.has(test.path) && !mine.has(test.path)), cap)])
-  const tests = [...new Set([...related, ...changed])].filter(path => kept.has(path))
+  const fromCalls = [...new Set([...related, ...changed])].filter(path => kept.has(path))
+  // 经数据读写找到的，已经选上的不重复算；layermap 不给它们 rank，都按同一档交给 nearest，保留它给的远近顺序
+  const readers = check.data.tests.filter(test => suite.has(test.path))
+  const picked = new Set(nearest(
+    readers.filter(test => !kept.has(test.path)).map(test => ({ ...test, rank: INDIRECT_RANK })),
+    dataCap,
+  ))
+  const byData = [...new Set(readers.map(test => test.path))].filter(path => picked.has(path))
+  const tests = [...fromCalls, ...byData]
+  for (const path of byData) kept.add(path)
+  const unreadData = check.data.columns.filter(item => item.users.length > 0 && !item.runBy.some(path => kept.has(path))).map(item => item.column)
   const outside = [...new Set(related.filter(path => !suite.has(path)))]
   // 整组不跑的测试的改动，和 ignore 路径一样不用测：layermap 当成测试、规则又不收的（规则排除的测试、练习脚本），
   // 和删掉的整组测试（layermap 不列删掉的文件）
@@ -143,7 +177,9 @@ export function select(
     changed,
     nothingToTest: tests.length === 0 && changed.every(path => isIgnored(path) || notRun.has(path)),
     tests,
-    indirect: new Set(check.tests.filter(test => suite.has(test.path) && !kept.has(test.path)).map(test => test.path)).size,
+    byData,
+    unreadData,
+    indirect: new Set([...check.tests, ...readers].filter(test => suite.has(test.path) && !kept.has(test.path)).map(test => test.path)).size,
     outside,
     // ignore 里的文件约定不影响测试，地图跟不到它们也无妨
     unmapped: check.unmapped.filter(file => !isIgnored(file.path)),
@@ -168,6 +204,12 @@ export function someOf(items: string[], unit: string, shown = 3): string {
 export function outsideNote(selection: Selection): string | undefined {
   if (selection.kind !== 'selected' || selection.outside.length === 0) return undefined
   return `不在 tests 规则里、没选的：${someOf(selection.outside, '个')}。是测试的话整组永远跑不到它，该补进 tests 规则；练习脚本、有意排除的不用管。`
+}
+
+/** 选出的测试都没跑到读这些字段的代码：只提示，不算跑整组的理由。没有时为 undefined。 */
+export function unreadDataNote(selection: Selection): string | undefined {
+  if (selection.kind !== 'selected' || selection.tests.length === 0 || selection.unreadData.length === 0) return undefined
+  return `这次改动写的 ${someOf(selection.unreadData, '个字段')} 有代码在读，选出的测试都没跑到读它们的代码。`
 }
 
 /** 选测靠不住、应当跑整组的原因；空数组表示选测可以信。 */
@@ -205,6 +247,7 @@ export function askLayermap(
   inRules: (path: string) => boolean,
   limit: number = INDIRECT_RANK,
   cap: number = Infinity,
+  dataCap: number = Infinity,
 ): Selection {
   const unavailable = (failure: LayermapFailure): Selection =>
     failure.kind === 'missing' ? { kind: 'unavailable', reason: '找不到 layermap 命令，没法按改动选测试', missing: true } : { kind: 'unavailable', reason: failure.problem }
@@ -212,5 +255,5 @@ export function askLayermap(
   if (!answer.ok) return unavailable(answer)
   const check = parseCheck(answer.value)
   if (!check) return unavailable(tooOld())
-  return select(check, isIgnored, suite, inRules, limit, cap)
+  return select(check, isIgnored, suite, inRules, limit, cap, dataCap)
 }
