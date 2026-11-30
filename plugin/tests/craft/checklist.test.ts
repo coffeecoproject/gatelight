@@ -111,6 +111,34 @@ describe('testcraft checklist', () => {
     assert.match(testcraft(repo, ['checklist']).out, /· coupon-hint/)
   })
 
+  test('testcraft status：pending.md 有条目时写条数和每条标题，一级标题不算；没有文件、或没有 `## ` 标题时写"还没定的：没有"', () => {
+    const repo = sampleRepo(dir =>
+      write(dir, '.testcraft/pending.md', '# 还没定的\n\n## 结算过的项目能不能撤销？\n现在照：不能撤\n\n## 超额退款要不要拦？\n现在照：拦\n'),
+    )
+    const out = testcraft(repo, ['status']).out
+    assert.match(out, /还没定的（\.testcraft\/pending\.md）：2 条\n  - 结算过的项目能不能撤销？\n  - 超额退款要不要拦？/)
+    assert.doesNotMatch(out, /还没定的：没有/)
+    assert.doesNotMatch(out, /  - 还没定的\n/)
+
+    assert.match(testcraft(sampleRepo(), ['status']).out, /还没定的：没有/)
+    const headingOnly = sampleRepo(dir => write(dir, '.testcraft/pending.md', '# 还没定的\n\n暂时没有。\n'))
+    assert.match(testcraft(headingOnly, ['status']).out, /还没定的：没有/)
+  })
+
+  test('只改了 .testcraft/pending.md：不触发清单条目，哪怕文字里有"作废""取消"；改到别的文件照样触发', () => {
+    const trigger = '# 作废、取消以后读同一份数据的地方要跟上\n\n## 触发\n\n- `.testcraft/**`、`**/*.md` 改到 `作废|取消`\n\n## 怎么查\n\n读到的地方逐处看。\n\n## 来由\n\n测试用。\n'
+    const repo = sampleRepo(dir => write(dir, '.testcraft/checklist/undo-chain.md', trigger))
+    write(repo, '.testcraft/pending.md', '# 还没定的\n\n## 结算过的项目能不能作废、取消？\n现在照：不能\n要定的：分红要不要冲回\n')
+    const r = testcraft(repo, ['checklist'])
+    assert.equal(r.code, 0, r.out)
+    assert.match(r.out, /一条也没命中/)
+    assert.doesNotMatch(r.out, /· undo-chain/)
+    assert.match(testcraft(repo, ['status']).out, /这次命中 0 条|没命中/)
+
+    write(repo, 'NOTES.md', '订单作废以后\n')
+    assert.match(testcraft(repo, ['checklist']).out, /· undo-chain/)
+  })
+
   test('没有证明、放水检查、复查这些命令：testcraft 只有 checklist 和 status', () => {
     const repo = withItem()
     for (const gone of ['prove', 'weaken', 'review', 'check']) {
