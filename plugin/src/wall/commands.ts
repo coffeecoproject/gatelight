@@ -157,7 +157,7 @@ function databaseOf(command: string, appName: string | undefined): { project: Pr
   }
   const { databases } = prepared.layout
   if (databases.length === 0) {
-    console.error(`${command}：${CONFIG_PATH} 里没有写 database（用 Postgres 的应用写 "database": { "migrations": …, "shared": … }）。`)
+    console.error(`${command}：${CONFIG_PATH} 里没有写 database（数据库按模块分的应用写 "database": { "migrations": …, "shared": … }）。`)
     return EXIT.usage
   }
   const named = databases.map(database => database.app.name)
