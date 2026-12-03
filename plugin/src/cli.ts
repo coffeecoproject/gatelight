@@ -16,6 +16,7 @@ import { coverageOf, defaultTips, describeCoverage, started } from './base/repo.
 import { files, focused, report, run, verify } from './pace/commands.ts'
 import { commandExists, COMMAND_KEYS, loadConfig } from './pace/config.ts'
 import { LAYERMAP_HINT } from './pace/focused.ts'
+import { paceRuns } from './pace/record.ts'
 import { flakyStatus } from './pace/results.ts'
 import { nodeTest } from './pace/run/node-test.ts'
 import { playwright } from './pace/run/playwright.ts'
@@ -70,7 +71,7 @@ function status(): number {
     }
   }
 
-  lines.push(...flakyStatus(flakyTests(ctx.store)))
+  lines.push(...flakyStatus(flakyTests(ctx.store), paceRuns(ctx.store)))
   lines.push(`配置（${CONTRACT_FILE}）：${problems.length ? problems.join('；') : '正常'}`)
   if (config) {
     for (const key of COMMAND_KEYS) {

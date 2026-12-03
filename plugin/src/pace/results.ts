@@ -91,8 +91,32 @@ export function describeTest(test: TestId): string {
 }
 
 /** 给的参数里整个文件给的那些（不带行号）。 */
-export function wholeFiles(args: string[]): string[] {
+export function wholeFiles(args: readonly string[]): string[] {
   return args.filter(arg => !LOCATED.test(arg))
+}
+
+/** 这个测试文件在 files 的参数里是不是只按行给的（文件:行号）。整组、fast 没有参数，算整个文件跑。 */
+function byLines(files: readonly string[] | undefined, file: string): boolean {
+  return files !== undefined && !wholeFiles(files).includes(file)
+}
+
+/** 说一次运行里这个测试文件是怎么跑的。 */
+function ranAs(run: PaceRun, file: string): string {
+  if (run.kind === 'full') return '在整组里跑'
+  if (!run.files) return `在 ${run.kind} 里跑`
+  if (byLines(run.files, file)) return '按 文件:行号 跑'
+  return new Set(run.files.map(testFile)).size > 1 ? '整个文件和别的测试文件一起跑' : '只整个跑了这个文件'
+}
+
+/** 没过那次和过了那次跑法不一样时的说法；一样时为空。 */
+function differently(failed: PaceRun, passed: PaceRun, file: string): string {
+  const [a, b] = [ranAs(failed, file), ranAs(passed, file)]
+  return a === b ? '' : `跑法不一样：没过那次${a}，过了那次${b}，多半是测试之间有先后依赖或共用数据。`
+}
+
+/** 证明修好用的参数：没过那次按行跑的给 文件:行号（不知道行号的让 agent 自己填），整个文件跑的给文件。 */
+function proofTarget(test: TestId, failedByLines: boolean): string {
+  return failedByLines ? `${test.file}:${test.line ?? '<行号>'}` : test.file
 }
 
 /** 跑到了的测试（过、没过、跳过）：去掉 Playwright 记的没跑到（notrun，见 run/targets.ts 的 Ran）。 */
@@ -189,7 +213,7 @@ export function noteResults(repo: Repo, input: ResultsInput): string[] {
       flag(test, 'retried', record.log, record.log, '框架重试之后才过。')
     } else if (test.status === 'passed') {
       const failedRun = sameCode.find(run => run.failed?.some(other => testKey(other) === testKey(test)))
-      if (failedRun) flag(test, 'reran', failedRun.log, record.log, `这次过了，同一份代码 ${when(failedRun.startedAt)} 却没过（那次的日志：${failedRun.log}）。`)
+      if (failedRun) flag(test, 'reran', failedRun.log, record.log, `这次过了，同一份代码 ${when(failedRun.startedAt)} 却没过（那次的日志：${failedRun.log}）。${differently(failedRun, record, test.file)}`)
     } else if (test.status === 'failed') {
       const passLog = input.passedEarlier?.get(testKey(test))
       if (passLog) flag(test, 'reran', record.log, passLog, `这次没过，代码没改，连跑时前面却过了（过的那次的日志：${passLog}）。`)
@@ -199,7 +223,7 @@ export function noteResults(repo: Repo, input: ResultsInput): string[] {
   if (found.length > 0) {
     notes.push(
       ...found.map(({ note }) => note),
-      `不要靠重跑过关：按 testcraft 写测试技能里"测试时好时坏"一节找原因修；和手上的活无关的，告诉用户是哪个测试、在哪次没过、日志在哪。修好后用 testpace files --repeat ${PROVE_RUNS} <文件:行号> 连跑证明，都过了才从时好时坏名单上去掉（名单用 testpace status 看）。`,
+      `不要靠重跑过关：按 testcraft 写测试技能里"测试时好时坏"一节找原因修；和手上的活无关的，告诉用户是哪个测试、在哪次没过、日志在哪。修好后照没过那次的跑法用 testpace files --repeat ${PROVE_RUNS} 连跑证明（没过那次按行跑的给 <文件:行号>，整个文件跑的给 <文件>；按行和整个文件跑法不一样的不算），都过了才从时好时坏名单上去掉（名单和每个的证明命令用 testpace status 看）。`,
     )
   }
 
@@ -250,13 +274,25 @@ export function noteResults(repo: Repo, input: ResultsInput): string[] {
   return notes
 }
 
-/** 连跑全都过了（代码没改）：每次都过了的名单上的测试，从名单上去掉。 */
-export function provenFixed(repo: Repo, runs: TestResult[][]): string[] {
+/**
+ * 连跑全都过了（代码没改）：每次都过了的名单上的测试，从名单上去掉。要和没过那次一样按行或整个文件跑：
+ * 按行跑才没过的（比如靠同一个文件里前面的测试建数据），整个文件跑本来就过，证明不了修好。
+ * targets 是这次连跑交给 files 的参数，records 是全部运行记录（按日志找没过那次）。
+ */
+export function provenFixed(repo: Repo, runs: TestResult[][], targets: readonly string[], records: readonly PaceRun[]): string[] {
   if (runs.length < PROVE_RUNS) return []
   const notes: string[] = []
   for (const test of flakyTests(repo.store)) {
     const key = testKey(test)
     if (!runs.every(results => results.some(result => testKey(result) === key && result.status === 'passed' && !result.retried))) continue
+    const failedByLines = byLines(records.find(run => run.log === test.failLog)?.files, test.file)
+    if (failedByLines !== byLines(targets, test.file)) {
+      const [then, now] = failedByLines ? ['按 文件:行号 跑', '整个文件跑'] : ['整个文件跑', '按 文件:行号 跑']
+      notes.push(
+        `${describeTest(test)} 连跑 ${runs.length} 次都过了，但没过那次是${then}、这次${now}，不算证明修好，名单没动：修好后用 testpace files --repeat ${PROVE_RUNS} ${proofTarget(test, failedByLines)} 连跑证明。`,
+      )
+      continue
+    }
     removeFlaky(repo.store, test)
     notes.push(`${describeTest(test)} 连跑 ${runs.length} 次都过了，从时好时坏名单上去掉。`)
   }
@@ -271,14 +307,21 @@ export function flakyBrief(list: FlakyTest[]): string | undefined {
   return `时好时坏的测试（同一份代码时过时不过，testpace status 看详情）：${shown}${more}。它们没过时不要靠重跑过关，按 testcraft 写测试技能里"测试时好时坏"一节处理。`
 }
 
-/** testpace status 里的时好时坏名单。 */
-export function flakyStatus(list: FlakyTest[]): string[] {
+/** testpace status 里的时好时坏名单。records 是全部运行记录（按日志找没过、过了的那两次）。 */
+export function flakyStatus(list: FlakyTest[], records: readonly PaceRun[]): string[] {
   if (list.length === 0) return ['时好时坏的测试：没有']
   return [
-    `时好时坏的测试（${list.length} 个；修好后用 testpace files --repeat ${PROVE_RUNS} <文件:行号> 连跑证明，都过了才去掉）：`,
-    ...list.flatMap(test => [
-      `  ${describeTest(test)}：${when(test.foundAt)} ${test.how === 'retried' ? '框架重试之后才过' : '同一份代码先后一次没过、一次过了'}`,
-      test.how === 'retried' ? `    日志：${test.passLog}` : `    没过那次的日志：${test.failLog}\n    过了那次的日志：${test.passLog}`,
-    ]),
+    `时好时坏的测试（${list.length} 个；修好后照各自的证明命令连跑，都过了才去掉）：`,
+    ...list.flatMap(test => {
+      const failed = records.find(run => run.log === test.failLog)
+      const passed = records.find(run => run.log === test.passLog)
+      const diff = failed && passed ? differently(failed, passed, test.file) : ''
+      const how = test.how === 'retried' ? '框架重试之后才过' : `同一份代码先后一次没过、一次过了${diff ? `；${diff}` : ''}`
+      return [
+        `  ${describeTest(test)}：${when(test.foundAt)} ${how}`,
+        test.how === 'retried' ? `    日志：${test.passLog}` : `    没过那次的日志：${test.failLog}\n    过了那次的日志：${test.passLog}`,
+        `    证明修好：testpace files --repeat ${PROVE_RUNS} ${proofTarget(test, byLines(failed?.files, test.file))}`,
+      ]
+    }),
   ]
 }
