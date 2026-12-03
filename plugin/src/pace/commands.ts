@@ -175,7 +175,7 @@ export async function files(argv: string[], usage: string): Promise<number> {
     }
   }
   // 证明修好了要代码一直没改
-  if (!changed) notes.push(...provenFixed(ctx, passes))
+  if (!changed) notes.push(...provenFixed(ctx, passes, targets, paceRuns(ctx.store)))
   else if (times >= PROVE_RUNS && flakyTests(ctx.store).length > 0) {
     notes.push('连跑的过程中代码或工作区变了（比如测试生成了没被 .gitignore 忽略的文件），这次不算证明时好时坏的测试修好了，名单没动。')
   }

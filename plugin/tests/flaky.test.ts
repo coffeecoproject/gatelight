@@ -50,7 +50,7 @@ function listFlip(repo: string, env: NodeJS.ProcessEnv): void {
 const listed = (repo: string, env: NodeJS.ProcessEnv): string => testpace(repo, ['status'], env).out
 
 describe('时好时坏的测试', () => {
-  test('同一份代码先没过、再跑过了：点名、记进名单，status 和新会话开始时列出；再过一次不再点名', () => {
+  test('同一份代码先没过、再跑过了：点名、记进名单，status 和新会话开始时列出；两次跑法一样时不提跑法；再过一次不再点名', () => {
     const { repo, env } = flipRepo('0')
     const first = testpace(repo, ['files', 'tests/flip.test.mjs'], env)
     assert.equal(first.code, 1, first.out)
@@ -62,9 +62,10 @@ describe('时好时坏的测试', () => {
     assert.match(second.out, new RegExp(`时好时坏：${FLIP_TEST.source} 这次过了，同一份代码 .+ 却没过（那次的日志：.+\\.log）`))
     assert.match(second.out, /不要靠重跑过关/)
     assert.match(second.out, /testpace files --repeat 3/)
+    assert.doesNotMatch(second.out, /跑法不一样：/)
 
     const status = testpace(repo, ['status'], env)
-    assert.match(status.out, new RegExp(`时好时坏的测试（1 个[^\\n]*\\n  ${FLIP_TEST.source}：.+同一份代码先后一次没过、一次过了\\n    没过那次的日志：.+\\n    过了那次的日志：.+`))
+    assert.match(status.out, new RegExp(`时好时坏的测试（1 个[^\\n]*\\n  ${FLIP_TEST.source}：.+同一份代码先后一次没过、一次过了\\n    没过那次的日志：.+\\n    过了那次的日志：.+\\n    证明修好：testpace files --repeat 3 tests/flip\\.test\\.mjs\\n`))
     const start = handle({ hook_event_name: 'SessionStart', session_id: 'flaky-start', cwd: repo }, Date.now(), 'claude') as { hookSpecificOutput: { additionalContext: string } }
     assert.match(start.hookSpecificOutput.additionalContext, new RegExp(`时好时坏的测试（.+）：${FLIP_TEST.source}。它们没过时不要靠重跑过关`))
 
@@ -74,13 +75,14 @@ describe('时好时坏的测试', () => {
     assert.match(testpace(repo, ['status'], env).out, /时好时坏的测试（1 个/, '再过一次也不从名单上去掉')
   })
 
-  test('整组里没过、单独重跑过了也算；代码改了再过不算', () => {
+  test('整组里没过、单独重跑过了也算，点名说出跑法不一样、证明目标给整个文件；代码改了再过不算', () => {
     const { repo, env } = flipRepo('0')
     const full = testpace(repo, ['full'], env)
     assert.equal(full.code, 1, full.out)
     const rerun = testpace(repo, ['files', 'tests/flip.test.mjs:5'], env)
     assert.equal(rerun.code, 0, rerun.out)
-    assert.match(rerun.out, new RegExp(`时好时坏：${FLIP_TEST.source} 这次过了`))
+    assert.match(rerun.out, new RegExp(`时好时坏：${FLIP_TEST.source} 这次过了.+跑法不一样：没过那次在整组里跑，过了那次按 文件:行号 跑，多半是测试之间有先后依赖或共用数据。`))
+    assert.match(listed(repo, env), /证明修好：testpace files --repeat 3 tests\/flip\.test\.mjs\n/)
 
     const other = flipRepo('0')
     assert.equal(testpace(other.repo, ['files', 'tests/flip.test.mjs'], other.env).code, 1)
@@ -134,6 +136,56 @@ describe('时好时坏的测试', () => {
     assert.match(proven.out, new RegExp(`${FLIP_TEST.source} 连跑 3 次都过了，从时好时坏名单上去掉`))
     assert.match(testpace(repo, ['status'], env).out, /时好时坏的测试：没有/)
     assert.deepEqual(runs(repo).slice(-2).map(run => run.repeat), [{ index: 2, of: 3 }, { index: 3, of: 3 }])
+  })
+
+  test('先没过、再过了，两次跑法不一样：点名说出两次各怎么跑的；status 那一行接上跑法不一样，证明命令照没过那次给 文件:行号', () => {
+    const { repo, env } = flipRepo('0')
+    assert.equal(testpace(repo, ['files', 'tests/flip.test.mjs:5'], env).code, 1)
+    const passed = testpace(repo, ['files', 'tests/flip.test.mjs', 'tests/price.test.mjs'], env)
+    assert.equal(passed.code, 0, passed.out)
+    const how = '跑法不一样：没过那次按 文件:行号 跑，过了那次整个文件和别的测试文件一起跑，多半是测试之间有先后依赖或共用数据。'
+    assert.match(passed.out, new RegExp(`时好时坏：${FLIP_TEST.source} 这次过了.+${how}`))
+    assert.match(
+      listed(repo, env),
+      new RegExp(`  ${FLIP_TEST.source}：.+同一份代码先后一次没过、一次过了；${how}\\n    没过那次的日志：.+\\n    过了那次的日志：.+\\n    证明修好：testpace files --repeat 3 tests/flip\\.test\\.mjs:5\\n`),
+    )
+  })
+
+  test('按 文件:行号 跑才没过的：整个文件连跑 3 次都过不去名单，说明原因和证明命令；按 文件:行号 连跑 3 次才去掉', () => {
+    const { repo, env } = flipRepo('0')
+    assert.equal(testpace(repo, ['files', 'tests/flip.test.mjs:5'], env).code, 1)
+    assert.equal(testpace(repo, ['files', 'tests/flip.test.mjs'], env).code, 0)
+    assert.match(listed(repo, env), /时好时坏的测试（1 个/)
+
+    const whole = testpace(repo, ['files', '--repeat', '3', 'tests/flip.test.mjs'], env)
+    assert.equal(whole.code, 0, whole.out)
+    assert.match(
+      whole.out,
+      new RegExp(`${FLIP_TEST.source} 连跑 3 次都过了，但没过那次是按 文件:行号 跑、这次整个文件跑，不算证明修好，名单没动：修好后用 testpace files --repeat 3 tests/flip\\.test\\.mjs:5 连跑证明。`),
+    )
+    assert.doesNotMatch(whole.out, /从时好时坏名单上去掉/)
+    assert.match(listed(repo, env), /时好时坏的测试（1 个/)
+
+    const lines = testpace(repo, ['files', '--repeat', '3', 'tests/flip.test.mjs:5'], env)
+    assert.equal(lines.code, 0, lines.out)
+    assert.match(lines.out, new RegExp(`${FLIP_TEST.source} 连跑 3 次都过了，从时好时坏名单上去掉`))
+    assert.match(listed(repo, env), /时好时坏的测试：没有/)
+  })
+
+  test('整个文件跑才没过的：按 文件:行号 连跑 3 次都过不去名单，证明目标给整个文件', () => {
+    const { repo, env } = flipRepo('0')
+    assert.equal(testpace(repo, ['files', 'tests/flip.test.mjs'], env).code, 1)
+    assert.equal(testpace(repo, ['files', 'tests/flip.test.mjs:5'], env).code, 0)
+    assert.match(listed(repo, env), /时好时坏的测试（1 个/)
+
+    const lines = testpace(repo, ['files', '--repeat', '3', 'tests/flip.test.mjs:5'], env)
+    assert.equal(lines.code, 0, lines.out)
+    assert.match(
+      lines.out,
+      new RegExp(`${FLIP_TEST.source} 连跑 3 次都过了，但没过那次是整个文件跑、这次按 文件:行号 跑，不算证明修好，名单没动：修好后用 testpace files --repeat 3 tests/flip\\.test\\.mjs 连跑证明。`),
+    )
+    assert.doesNotMatch(lines.out, /从时好时坏名单上去掉/)
+    assert.match(listed(repo, env), /时好时坏的测试（1 个/)
   })
 
   test('连跑的过程中工作区变了（测试写了没被忽略的文件）：不算证明修好了，说一句', () => {
