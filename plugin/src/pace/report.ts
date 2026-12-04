@@ -171,7 +171,7 @@ export function weekly(runs: PaceRun[], landingList: Landing[], since: number, n
     }
     const passes = runs.filter(run => isValidPass(run) && run.startedAt >= start && run.startedAt < end)
     row.fullPasses = passes.length
-    row.fullMedianMs = median(passes.map(run => run.durationMs))
+    row.fullMedianMs = median(passes.filter(run => !run.rerunOf).map(run => run.durationMs))
     rows.push(row)
   }
   return rows
@@ -214,14 +214,14 @@ export interface StepStats {
 
 /**
  * 整组的时间花在哪一段：各模块的检查、整组的检查（full）、全部测试，各跑了几次、共多久。按第一次出现的顺序。
- * 只算记了分段的整组（旧版本写的记录没有分段）；fulls 是这样的整组有几次。
+ * 只算记了分段的整组（旧版本写的记录没有分段），不算只重跑上一轮没过的测试的；fulls 是这样的整组有几次。
  * 段的名字是跑的时候模块给的；旧版本写的记录里没有名字的，"跑测试"自己的两段按 kind 认，别的写 kind。
  */
 export function fullSteps(runs: PaceRun[]): { fulls: number; steps: StepStats[] } {
   const stats = new Map<string, StepStats>()
   let fulls = 0
   for (const run of runs) {
-    if (run.kind !== 'full' || !run.steps) continue
+    if (run.kind !== 'full' || !run.steps || run.rerunOf) continue
     fulls += 1
     for (const step of run.steps) {
       const name = step.name ?? (step.kind === 'full' ? FULL_STEP : step.kind === 'tests' ? TESTS_STEP : step.kind)

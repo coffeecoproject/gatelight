@@ -64,7 +64,8 @@ function status(): number {
       const outcome = last.result === 'pass' ? '通过' : '失败'
       const changed = last.result === 'pass' && last.tree !== last.treeAtEnd ? '，但跑的过程中代码改过' : ''
       const current = last.tree === tree ? '是当前代码' : '不是当前代码'
-      lines.push(`最近一次整组：${outcome}${changed}（${when(last.startedAt)}，用时 ${duration(last.durationMs)}，${current}）`)
+      const rerun = last.rerunOf ? '，只重跑了上一轮没过的测试' : ''
+      lines.push(`最近一次整组：${outcome}${changed}（${when(last.startedAt)}，用时 ${duration(last.durationMs)}${rerun}，${current}）`)
       if (last.result === 'fail') lines.push(`  日志：${last.log}`)
     } else {
       lines.push('最近一次整组：这个工作区还没用 testpace 跑过')

@@ -85,6 +85,12 @@ export function failedTests(results: TestResult[]): TestId[] {
     .map(test => ({ file: test.file, ...(test.line === undefined ? {} : { line: test.line }), name: test.name }))
 }
 
+/** 有没过的测试因为同名分不清，没算进 failedTests。 */
+export function unclearFailures(results: TestResult[]): boolean {
+  const named = new Set(failedTests(results).map(testKey))
+  return results.some(test => test.status === 'failed' && !named.has(testKey(test)))
+}
+
 /** 说一个测试：文件:行号 「名字」。 */
 export function describeTest(test: TestId): string {
   return `${test.line === undefined ? test.file : `${test.file}:${test.line}`} 「${test.name}」`
@@ -95,14 +101,14 @@ export function wholeFiles(args: readonly string[]): string[] {
   return args.filter(arg => !LOCATED.test(arg))
 }
 
-/** 这个测试文件在 files 的参数里是不是只按行给的（文件:行号）。整组、fast 没有参数，算整个文件跑。 */
+/** 这个测试文件在 files 的参数里是不是只按行给的（文件:行号）。整组、fast 没有参数，算整个文件跑；整组只重跑没过的测试时有参数。 */
 function byLines(files: readonly string[] | undefined, file: string): boolean {
   return files !== undefined && !wholeFiles(files).includes(file)
 }
 
 /** 说一次运行里这个测试文件是怎么跑的。 */
 function ranAs(run: PaceRun, file: string): string {
-  if (run.kind === 'full') return '在整组里跑'
+  if (run.kind === 'full' && !run.files) return '在整组里跑'
   if (!run.files) return `在 ${run.kind} 里跑`
   if (byLines(run.files, file)) return '按 文件:行号 跑'
   return new Set(run.files.map(testFile)).size > 1 ? '整个文件和别的测试文件一起跑' : '只整个跑了这个文件'
@@ -133,8 +139,13 @@ export function unreported(handed: readonly string[], results: readonly TestResu
   return [...new Set(handed.map(testFile))].filter(file => !reported.has(file))
 }
 
-/** 一次最多点名几个没交回结果的文件。 */
+/** 一次最多点名几个没交回结果的文件、几个测试。 */
 const NAMED = 10
+
+/** 说几个测试，最多点名 NAMED 个。 */
+export function describeTests(tests: readonly TestId[]): string {
+  return tests.slice(0, NAMED).map(describeTest).join('、') + (tests.length > NAMED ? ` 等 ${tests.length} 个` : '')
+}
 
 /**
  * 说没交回结果的文件；没有要说的时为 undefined。命令没过、又一个结果都没交回的不说（多半是命令自己没起来，它的输出已经说了）。
@@ -180,8 +191,7 @@ export function noteResults(repo: Repo, input: ResultsInput): string[] {
   // 选中了却没跑到的（Playwright 的 serial 模式里前面的没过，后面的不跑）：只重跑没过的那一行，它们还是不跑
   const unreached = results.filter(test => test.status === 'notrun')
   if (unreached.length > 0) {
-    const named = unreached.slice(0, NAMED).map(describeTest).join('、') + (unreached.length > NAMED ? ` 等 ${unreached.length} 个` : '')
-    notes.push(`这些测试没跑到（同一组里前面有测试没过，框架没接着跑）：${named}。这次没验证到它们：修好后用 testpace files 把没过的和它们（文件:行号）一起再跑一遍。`)
+    notes.push(`这些测试没跑到（同一组里前面有测试没过，框架没接着跑）：${describeTests(unreached)}。这次没验证到它们：修好后用 testpace files 把没过的和它们（文件:行号）一起再跑一遍。`)
   }
   const listed = new Map(flakyTests(repo.store).map(test => [testKey(test), test]))
   const session = currentAgent()?.session

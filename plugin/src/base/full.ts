@@ -10,10 +10,12 @@ import { changedPaths, currentBranch, headCommit, workTreeId } from './git.ts'
 import { type FullPart, type FullStep, modules } from './module.ts'
 import { busyText, coverageOf, describeCoverage, failureText, type Repo, runner, started } from './repo.ts'
 import { newRunId, type RunMarker, type RunRecord, type RunStep } from './store.ts'
+import { VERSION } from './version.ts'
 
 /**
  * testpace full：依次跑各模块交的各段，便宜的在前，一段没过就停；都过了、跑的过程中内容没变，
- * 才留下这份内容的整组通过记录。sessionId 是起这次整组的 agent 会话（停止门只拦起它的会话和等着用它结果的会话）。
+ * 才留下这份内容的整组通过记录。同一份代码上一轮只在最后一段没过的，只重跑没过的部分（rerunPart）。
+ * sessionId 是起这次整组的 agent 会话（停止门只拦起它的会话和等着用它结果的会话）。
  */
 export async function full(ctx: Repo, sessionId: string | undefined): Promise<number> {
   // 约定有问题，或哪个模块现在跑不了（没接入、没有要跑的）：说明原因，不跑
@@ -43,7 +45,8 @@ export async function full(ctx: Repo, sessionId: string | undefined): Promise<nu
 
 async function run(ctx: Repo, sessionId: string | undefined, ignore: string[], parts: FullPart[]): Promise<number> {
   const tree = workTreeId(ctx.root)
-  const coverage = coverageOf(ctx, ignore, tree)
+  const runs = ctx.store.readRuns()
+  const coverage = coverageOf(ctx, ignore, tree, runs)
   if (coverage.kind !== 'none') {
     console.log(`这份代码${describeCoverage(coverage)}，不重跑。`)
     return EXIT.ok
@@ -70,10 +73,12 @@ async function run(ctx: Repo, sessionId: string | undefined, ignore: string[], p
     return EXIT.busy
   }
 
+  const rerun = rerunPart(runs, tree, parts)
+  const running = rerun ? [rerun.part] : parts
   // 依次跑各模块交的各段，便宜的在前，一段没过就停。都过了才算整组通过。
-  const steps: FullStep[] = parts.flatMap(part => part.steps)
+  const steps: FullStep[] = running.flatMap(part => part.steps)
   // 各模块给命令的环境变量（比如交每个测试结果的位置），每一段都带着
-  const partsEnv: Record<string, string> = Object.assign({}, ...parts.map(part => part.env ?? {}))
+  const partsEnv: Record<string, string> = Object.assign({}, ...running.map(part => part.env ?? {}))
   // 每段各用了多久：report 据此说整组的时间花在哪一段
   const timings: RunStep[] = []
   const onStart = (group: number) => ctx.store.update(ctx.root, id, { group })
@@ -106,9 +111,10 @@ async function run(ctx: Repo, sessionId: string | undefined, ignore: string[], p
   }
 
   // 各模块往记录里加自己的字段，记录写下之后再说它们要说的话
-  const finished = parts.map(part => part.finish?.(failed?.name) ?? {})
-  // 各段都过了，再按交回来的东西核对：该跑到的没跑到，整组也算没过
-  const problems = execution.exitCode === 0 ? finished.flatMap(done => done.problems ?? []) : []
+  const finished = running.map(part => part.finish?.(failed?.name) ?? {})
+  // 各段都过了，再按交回来的东西核对：该跑到的没跑到，整组也算没过。有一段没过时只记下：下一轮只重跑没过的部分时要看它
+  const checked = finished.flatMap(done => done.problems ?? [])
+  const problems = execution.exitCode === 0 ? checked : []
   if (problems.length) appendFileSync(log, `===== testpace 跑完核对没通过\n${problems.join('\n')}\n`)
   const treeAtEnd = workTreeId(ctx.root)
   const result = execution.exitCode === 0 && problems.length === 0 ? 'pass' : 'fail'
@@ -128,6 +134,8 @@ async function run(ctx: Repo, sessionId: string | undefined, ignore: string[], p
     ...session,
     ...(waiting.length ? { waiting } : {}),
     steps: timings,
+    ...(checked.length ? { problems: checked } : {}),
+    ...(rerun ? { rerunOf: rerun.previous.id } : {}),
     ...Object.assign({}, ...finished.map(done => done.fields ?? {})),
     ...runner(),
     log,
@@ -138,7 +146,7 @@ async function run(ctx: Repo, sessionId: string | undefined, ignore: string[], p
 
   const took = duration(execution.durationMs)
   if (result === 'pass' && tree === treeAtEnd) {
-    say(`${['整组通过', ...parts.flatMap(part => part.summary ?? []), `用时 ${took}`, `代码 ${short(tree)}`].join(' · ')}\n日志：${log}`)
+    say(`${['整组通过', ...running.flatMap(part => part.summary ?? []), `用时 ${took}`, `代码 ${short(tree)}`].join(' · ')}\n日志：${log}`)
     return EXIT.ok
   }
   if (result === 'pass') {
@@ -159,6 +167,24 @@ async function run(ctx: Repo, sessionId: string | undefined, ignore: string[], p
   }
   const what = failed?.title ?? '整组'
   const gap = /[A-Za-z0-9]$/.test(what) ? ' ' : ''
-  say(failureText(`整组失败：${what}${gap}没通过${failed === steps.at(-1) ? '' : '，后面的没有跑'}`, log, execution, excerptFrom))
+  const next = rerunPart([...before, record], tree, parts)
+  const again = next ? `\n代码不改再跑一次 testpace full，只跑：${next.part.steps.map(step => step.title).join('、')}；别的在这份代码上已经过了。` : ''
+  say(failureText(`整组失败：${what}${gap}没通过${failed === steps.at(-1) ? '' : '，后面的没有跑'}`, log, execution, excerptFrom) + again)
   return EXIT.fail
+}
+
+/**
+ * 同一份代码上最近一次整组只在最后一段没过（前面各段都过了，跑完核对也没问题，同一版 testpace 跑的），最后一段的模块说得清
+ * 那一段里哪些没过时，这一轮只跑模块交回的重跑部分：别的段、那一段里别的，在这份代码上已经过了。
+ * 那次本身是只重跑的不再接着：重跑还没过，下一轮从头跑。
+ */
+function rerunPart(runs: RunRecord[], tree: string, parts: FullPart[]): { previous: RunRecord; part: FullPart } | undefined {
+  const previous = runs.filter(run => run.kind === 'full' && run.tree === tree).sort((a, b) => b.startedAt - a.startedAt)[0]
+  if (!previous || previous.result !== 'fail' || previous.treeAtEnd !== tree) return undefined
+  if (previous.version !== VERSION || previous.rerunOf || previous.problems?.length) return undefined
+  const names = parts.flatMap(part => part.steps.map(step => step.name))
+  const ran = (previous.steps ?? []).map(step => step.name)
+  if (ran.length !== names.length || names.some((name, index) => ran[index] !== name)) return undefined
+  const part = parts.findLast(part => part.steps.length > 0)?.rerun?.(previous)
+  return part ? { previous, part } : undefined
 }

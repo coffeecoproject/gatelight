@@ -11,12 +11,14 @@ import type { TestId } from './testlist.ts'
 /** 这个模块跑的命令的记录：fast、files，和整组（full，底座跑的，带着这个模块加的字段）。 */
 export interface PaceRun extends RunRecord {
   kind: CommandKey
-  /** files 命令的参数：测试文件，或 文件:行号。 */
+  /** files 命令的参数：测试文件，或 文件:行号。整组只重跑上一轮没过的测试时，是交给 files 重跑的那些。 */
   files?: string[]
   /** 整组：tests 规则找到、交给 files 跑的测试文件数。 */
   tests?: number
   /** 没过的测试（经 testpace run 跑、交回了每个测试结果的才有）。 */
   failed?: TestId[]
+  /** 还有没过的测试因为同名分不清，没记进 failed（见 results.ts 的 distinct）。 */
+  unclearFailures?: true
   /** 交给 files 的测试文件里一条结果都没交回的（没跑到），见 results.ts 的 unreported。 */
   notRun?: string[]
   /** testpace files --repeat 连跑的第几次（从 1 起）、共几次。 */
