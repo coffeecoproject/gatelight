@@ -5,8 +5,8 @@ import type { Execution } from '../base/execute.ts'
 import { currentBranch, headCommit, workTreeId } from '../base/git.ts'
 import type { RunMarker, RunRecord, Store } from '../base/store.ts'
 import type { CommandKey } from './config.ts'
-import { failedTests, noteResults, reached, readResults, RESULTS_ENV, resultsFile, type TestResult, unreported, unreportedText, wholeFiles } from './results.ts'
-import type { TestId } from './testlist.ts'
+import { measureSlowdown } from './durations.ts'
+import { type FailedTest, failedTests, noteResults, reached, readResults, RESULTS_ENV, resultsFile, type TestResult, unreported, unreportedText, wholeFiles } from './results.ts'
 
 /** 这个模块跑的命令的记录：fast、files，和整组（full，底座跑的，带着这个模块加的字段）。 */
 export interface PaceRun extends RunRecord {
@@ -16,9 +16,11 @@ export interface PaceRun extends RunRecord {
   /** 整组：tests 规则找到、交给 files 跑的测试文件数。 */
   tests?: number
   /** 没过的测试（经 testpace run 跑、交回了每个测试结果的才有）。 */
-  failed?: TestId[]
+  failed?: FailedTest[]
   /** 还有没过的测试因为同名分不清，没记进 failed（见 results.ts 的 distinct）。 */
   unclearFailures?: true
+  /** 这次通过的测试一共用时是它们平时的几倍（见 durations.ts）；能和平时比的测试太少时没有。 */
+  slowdown?: number
   /** 交给 files 的测试文件里一条结果都没交回的（没跑到），见 results.ts 的 unreported。 */
   notRun?: string[]
   /** testpace files --repeat 连跑的第几次（从 1 起）、共几次。 */
@@ -62,6 +64,7 @@ export async function runRecorded(
     const failed = failedTests(results)
     const silent = kind === 'files' && !execution.interrupted ? unreported(args, results) : []
     const unreached = unreportedText(command, silent, reached(results).length, execution.exitCode !== 0)
+    const slowdown = measureSlowdown(repo.store, kind, results)
     const record: PaceRun = {
       id,
       kind,
@@ -76,6 +79,7 @@ export async function runRecorded(
       result: execution.exitCode === 0 && !unreached ? 'pass' : 'fail',
       ...(kind === 'files' ? { files: args } : {}),
       ...(results.length > 0 ? { failed } : {}),
+      ...(slowdown === undefined ? {} : { slowdown }),
       ...(silent.length > 0 ? { notRun: silent } : {}),
       ...(options.repeat ? { repeat: options.repeat } : {}),
       ...runner(),

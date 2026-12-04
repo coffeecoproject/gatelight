@@ -129,11 +129,16 @@ describe('testpace run playwright', () => {
     assert.match(r.out, /这些给的文件或行上的测试这次全被跳过，什么都没验证：e2e\/tests\/skipped\.spec\.mjs\n/)
   })
 
-  test('交回每个测试的结果：名字带外层分组，多个 project 时带上 project 名，重试之后才过的标出来', () => {
+  test('交回每个测试的结果和用时：名字带外层分组，多个 project 时带上 project 名，重试之后才过的、超时（整条或其中一步）没过的标出来', () => {
     write('tests/retry.spec.mjs', "import { expect, test } from '@playwright/test'\ntest.describe.configure({ retries: 1 })\ntest('第二次才过', ({}, info) => { expect(info.retry).toBe(1) })\n")
     const r = reported(dir, ['run', 'playwright', '--cwd', 'e2e', 'e2e/tests/retry.spec.mjs', 'e2e/tests/nested.spec.mjs'])
     assert.equal(r.code, 0, r.out)
     assert.deepEqual(r.results, ['passed 外层 > 对', 'passed 重试后 第二次才过'])
+    write('tests/slow.spec.mjs', "import { test } from '@playwright/test'\ntest('等太久', async () => {\n  test.setTimeout(100)\n  await new Promise(resolve => setTimeout(resolve, 1000))\n})\n")
+    write('tests/step-slow.spec.mjs', "import { test } from '@playwright/test'\ntest('一步等太久', async () => {\n  await test.step('慢的一步', () => new Promise(resolve => setTimeout(resolve, 1000)), { timeout: 100 })\n})\n")
+    const slow = reported(dir, ['run', 'playwright', '--cwd', 'e2e', 'e2e/tests/slow.spec.mjs', 'e2e/tests/step-slow.spec.mjs', 'e2e/tests/a-fail.spec.mjs'])
+    assert.equal(slow.code, 1, slow.out)
+    assert.deepEqual(slow.results, ['failed 超时 一步等太久', 'failed 超时 等太久', 'failed 错'])
     write('projects.config.mjs', "export default { testDir: './tests', projects: [{ name: '甲' }, { name: '乙' }] }\n")
     const projects = reported(dir, ['run', 'playwright', '--cwd', 'e2e', '--playwright-arg=--config=projects.config.mjs', 'e2e/tests/nested.spec.mjs'])
     assert.equal(projects.code, 0, projects.out)

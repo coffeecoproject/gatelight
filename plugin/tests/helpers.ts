@@ -146,15 +146,17 @@ export function fullWithSteps(steps: ExtraStep[]): { program: string; args: stri
 
 /**
  * 当成由 testpace 的 files、focused、full 起的 testpace run：给它交结果的位置（见 results.ts），跑完读出交回的结果，
- * 每个写成 "结果 名字"（重试后才过的结果后加" 重试后"），排好序。
+ * 每个写成 "结果 名字"（重试后才过的结果后加" 重试后"，超时没过的加" 超时"），排好序；顺带查跑过的都交了用时。
  */
 export function reported(cwd: string, args: string[], env: NodeJS.ProcessEnv = ENV): { code: number | null; out: string; results: string[] } {
   const file = join(tempDir('testpace-results-'), 'results.jsonl')
   const r = spawnSync(BIN, args, { cwd, env: { ...env, TESTPACE_RESULTS: file }, encoding: 'utf8' })
   const results = existsSync(file)
     ? readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).map(line => {
-        const { name, status, retried } = JSON.parse(line) as { name: string; status: string; retried?: boolean }
-        return `${status}${retried ? ' 重试后' : ''} ${name}`
+        const { name, status, retried, timedOut, ms } = JSON.parse(line) as { name: string; status: string; retried?: boolean; timedOut?: boolean; ms?: number }
+        // 跑过的（过了、没过）都要有用时，跳过的、没跑到的没有
+        assert.equal(typeof ms === 'number' && ms >= 0, status === 'passed' || status === 'failed', `用时：${line}`)
+        return `${status}${retried ? ' 重试后' : ''}${timedOut ? ' 超时' : ''} ${name}`
       })
     : []
   return { code: r.status, out: r.stdout + r.stderr, results: results.sort() }

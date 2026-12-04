@@ -20,10 +20,26 @@ export const PROVE_RUNS = 3
 /** 同一个测试连着这么多轮（每轮改了代码）没过，就提醒 agent 先别接着试、回头找原因。只是提醒，不找用户。 */
 export const STOP_ROUNDS = 3
 
+/**
+ * 这次跑得比平时慢这么多倍以上（PaceRun 的 slowdown），超时没过的算机器忙，不算时好时坏。
+ * 平时整组在 0.9 到 1.3 倍之间；几个整组、页面测试挤在一台机器上同时跑时到过 1.9 倍。
+ */
+export const BUSY = 1.5
+
+/**
+ * 一次运行没过这么多个测试以上，算大面积没过：多半是共同的原因（环境出了问题、前面的测试弄坏了共用的东西），不算各个测试时好时坏。
+ * 平时整组没过的在 3 个以内；环境中途出问题的那次没过了 150 个。
+ */
+export const MASS = 20
+
 /** 一个测试的结果，文件相对仓库根目录。 */
-export interface TestResult extends TestId {
+export interface TestResult extends TestId, Pick<Ran, 'retried' | 'timedOut' | 'ms'> {
   status: Ran['status']
-  retried?: boolean
+}
+
+/** 记在运行记录上的没过的测试；超时没过的标出来。 */
+export interface FailedTest extends TestId {
+  timedOut?: true
 }
 
 /** 给一次运行准备交结果的文件。用完调 dispose。 */
@@ -52,7 +68,15 @@ export function readResults(path: string, root: string): TestResult[] {
     }
     const file = relative(base, ran.file)
     if (file.startsWith('..')) continue
-    results.push({ file, ...(ran.line === undefined ? {} : { line: ran.line }), name: ran.name, status: ran.status, ...(ran.retried ? { retried: true } : {}) })
+    results.push({
+      file,
+      ...(ran.line === undefined ? {} : { line: ran.line }),
+      name: ran.name,
+      status: ran.status,
+      ...(ran.retried ? { retried: true } : {}),
+      ...(ran.timedOut ? { timedOut: true } : {}),
+      ...(typeof ran.ms === 'number' ? { ms: ran.ms } : {}),
+    })
   }
   return results
 }
@@ -79,10 +103,25 @@ function distinct(results: TestResult[]): TestResult[] {
 }
 
 /** 没过的测试（见 distinct）。 */
-export function failedTests(results: TestResult[]): TestId[] {
+export function failedTests(results: TestResult[]): FailedTest[] {
   return distinct(results)
     .filter(test => test.status === 'failed')
-    .map(test => ({ file: test.file, ...(test.line === undefined ? {} : { line: test.line }), name: test.name }))
+    .map(test => ({ file: test.file, ...(test.line === undefined ? {} : { line: test.line }), name: test.name, ...(test.timedOut ? { timedOut: true as const } : {}) }))
+}
+
+/** 这个测试在这次运行里是机器忙时超时没过的：它超时没过，这次又比平时慢 BUSY 倍以上。 */
+function busyTimeout(run: PaceRun, test: TestId): boolean {
+  return (run.slowdown ?? 0) >= BUSY && (run.failed ?? []).some(other => other.timedOut === true && testKey(other) === testKey(test))
+}
+
+/** 这次运行大面积没过（MASS）。 */
+function massFailure(run: PaceRun): boolean {
+  return (run.failed?.length ?? 0) >= MASS
+}
+
+/** 这个测试在这次运行里没过不算它时好时坏：机器忙时超时，或这次大面积没过。 */
+function excused(run: PaceRun, test: TestId): boolean {
+  return massFailure(run) || busyTimeout(run, test)
 }
 
 /** 有没过的测试因为同名分不清，没算进 failedTests。 */
@@ -114,10 +153,10 @@ function ranAs(run: PaceRun, file: string): string {
   return new Set(run.files.map(testFile)).size > 1 ? '整个文件和别的测试文件一起跑' : '只整个跑了这个文件'
 }
 
-/** 没过那次和过了那次跑法不一样时的说法；一样时为空。 */
+/** 没过那次和过了那次跑法不一样时的说法：只说事实，原因怎么找写在写测试技能里。一样时为空。 */
 function differently(failed: PaceRun, passed: PaceRun, file: string): string {
   const [a, b] = [ranAs(failed, file), ranAs(passed, file)]
-  return a === b ? '' : `跑法不一样：没过那次${a}，过了那次${b}，多半是测试之间有先后依赖或共用数据。`
+  return a === b ? '' : `跑法不一样：没过那次${a}，过了那次${b}。`
 }
 
 /** 证明修好用的参数：没过那次按行跑的给 文件:行号（不知道行号的让 agent 自己填），整个文件跑的给文件。 */
@@ -177,6 +216,8 @@ export interface ResultsInput {
  * 看这次运行的结果：
  * - 时好时坏：同一份代码上以前没过、这次过了；连跑时前面过了、这次没过；框架重试后才过。记进名单，点名。
  *   "同一份代码"要两次都是跑的过程中代码没改过的（tree 和 treeAtEnd 一样）。
+ * - 机器忙：超时没过、那次又比平时慢 BUSY 倍以上的，不算时好时坏，点名说等机器空了再跑。
+ * - 大面积没过：一次没过 MASS 个以上，不算这些测试时好时坏，说先找共同的原因。
  * - 名单上的测试不在了：在认出它的工作区里（或那个工作区已经删了）整个跑了它的文件、全部通过，
  *   文件里却没有这个名字（删掉或改了名），从名单上去掉。别的工作区的代码可能还没有这个测试，不算。
  * - 几轮没过：改了代码再跑还没过算一轮，过了清零；到 STOP_ROUNDS 轮提醒 agent 先找原因再改。
@@ -192,6 +233,18 @@ export function noteResults(repo: Repo, input: ResultsInput): string[] {
   const unreached = results.filter(test => test.status === 'notrun')
   if (unreached.length > 0) {
     notes.push(`这些测试没跑到（同一组里前面有测试没过，框架没接着跑）：${describeTests(unreached)}。这次没验证到它们：修好后用 testpace files 把没过的和它们（文件:行号）一起再跑一遍。`)
+  }
+
+  // 大面积没过的、机器忙时超时没过的：不当没过的测试一个个查，之后过了也不算时好时坏
+  const busy = results.filter(test => test.status === 'failed' && busyTimeout(record, test))
+  if (massFailure(record)) {
+    notes.push(
+      `这次有 ${record.failed?.length} 个测试没过，多半不是它们各自的毛病，是共同的原因：环境出了问题（服务没起来或中途挂了、库连不上、端口被占），或前面的测试把共用的数据、环境弄坏了。先从报错找出这个原因，别一个个改测试；同一份代码之后再跑过了的，不算时好时坏。`,
+    )
+  } else if (busy.length > 0) {
+    notes.push(
+      `这次跑得比平时慢 ${record.slowdown} 倍，这些没过是超时：${describeTests(busy)}。多半是机器忙（同时在跑别的测试），不算时好时坏：等机器空了再跑，别为它们改测试、加等待；机器空了还超时，再当没过的测试查。`,
+    )
   }
   const listed = new Map(flakyTests(repo.store).map(test => [testKey(test), test]))
   const session = currentAgent()?.session
@@ -218,16 +271,23 @@ export function noteResults(repo: Repo, input: ResultsInput): string[] {
   // 同一份代码上的、跑的过程中代码没改过的，近的在前。这次跑的过程中代码改过就不比
   const stable = record.treeAtEnd === record.tree
   const sameCode = input.before.filter(run => run.tree === record.tree && run.treeAtEnd === run.tree).sort((a, b) => b.startedAt - a.startedAt)
+  // 之前没过只因为机器忙时超时、或那次大面积没过，这次过了的，不算
+  const recovered: TestResult[] = []
   for (const test of stable ? results : []) {
     if (test.status === 'passed' && test.retried) {
       flag(test, 'retried', record.log, record.log, '框架重试之后才过。')
     } else if (test.status === 'passed') {
-      const failedRun = sameCode.find(run => run.failed?.some(other => testKey(other) === testKey(test)))
+      const failedRuns = sameCode.filter(run => run.failed?.some(other => testKey(other) === testKey(test)))
+      const failedRun = failedRuns.find(run => !excused(run, test))
       if (failedRun) flag(test, 'reran', failedRun.log, record.log, `这次过了，同一份代码 ${when(failedRun.startedAt)} 却没过（那次的日志：${failedRun.log}）。${differently(failedRun, record, test.file)}`)
+      else if (failedRuns.length > 0) recovered.push(test)
     } else if (test.status === 'failed') {
       const passLog = input.passedEarlier?.get(testKey(test))
-      if (passLog) flag(test, 'reran', record.log, passLog, `这次没过，代码没改，连跑时前面却过了（过的那次的日志：${passLog}）。`)
+      if (passLog && !excused(record, test)) flag(test, 'reran', record.log, passLog, `这次没过，代码没改，连跑时前面却过了（过的那次的日志：${passLog}）。`)
     }
+  }
+  if (recovered.length > 0) {
+    notes.push(`这些这次过了，同一份代码上次没过是机器忙时超时、或那次大面积没过，不算时好时坏：${describeTests(recovered)}。`)
   }
   for (const { test } of found) addFlaky(repo.store, test)
   if (found.length > 0) {

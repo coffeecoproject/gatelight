@@ -4,6 +4,7 @@
 //   logs/        每次运行的完整输出
 //   flaky/       时好时坏的测试的名单，一个测试一份（所有工作区共用）
 //   rounds/      每个工作区里各测试连着几轮没过
+//   durations.json  每个测试平时跑多久（所有工作区共用）
 
 import { createHash } from 'node:crypto'
 import { appendFileSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
