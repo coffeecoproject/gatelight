@@ -1,5 +1,5 @@
 // testpace run vitest 起 Vitest 用的启动脚本：用项目的 node、在 --cwd 下运行，经 Vitest 的 Node 接口照 `vitest run` 的做法跑，
-// 跑完把每个跑过或被跳过的测试写进报告（见 targets.ts 的 Ran），testpace 按给的文件和行核对。
+// 跑完把每个跑过或被跳过的测试写进报告（见 targets.ts 的 Ran：结果、是不是超时、用时），testpace 按给的文件和行核对。
 // 不用命令行，是因为命令行加报告器（--reporter）会把项目配置里的报告器整个换掉；这里不加报告器，项目的报告器、
 // 屏幕输出都和直接跑 `vitest run` 一样，结果跑完从它的状态（vitest.state）里读。
 //
@@ -17,6 +17,9 @@ if (separator !== '--') throw new Error('用法：node vitest-launcher.mjs <报�
 
 /** testpace 只跑一次就结束：这些会另起分支（看着改动重跑、开界面、合并报告、只列测试、清缓存）或不跑测试，不交给它。 */
 const UNSUPPORTED = ['watch', 'ui', 'standalone', 'mergeReports', 'listTags', 'clearCache', 'help', 'version']
+
+/** Vitest 的超时报错不带标记，只能认这句开头（测试或它的钩子超时；4.1、5.x 都是这样写的）。 */
+const TIMED_OUT = /^(Test|Hook) timed out in \d+ms/
 
 await main()
 
@@ -80,21 +83,25 @@ async function main() {
 function collect(vitest) {
   const lines = []
   for (const module of vitest.state.getTestModules()) {
-    const tests = [...module.children.allTests()].map(test => ({ test, state: test.result().state }))
-    const ran = tests.some(({ state }) => state === 'passed' || state === 'failed')
+    const tests = [...module.children.allTests()].map(test => ({ test, result: test.result() }))
+    const ran = tests.some(({ result }) => result.state === 'passed' || result.state === 'failed')
     if (module.errors().length > 0 && !ran) continue
-    for (const { test, state } of tests) {
+    for (const { test, result } of tests) {
+      const state = result.state
       if (state === 'pending') continue
       const ancestors = []
       for (let parent = test.parent; parent?.type === 'suite'; parent = parent.parent) {
         if (parent.location) ancestors.push(parent.location.line)
       }
-      // 重试后才过的记 retried（diagnostic 只在跑过的测试上有）
-      const retried = state === 'passed' && test.diagnostic()?.flaky === true
+      // 重试后才过的记 retried，用时取最后一次（diagnostic 只在跑过的测试上有）
+      const diagnostic = test.diagnostic()
+      const retried = state === 'passed' && diagnostic?.flaky === true
+      const timedOut = state === 'failed' && (result.errors ?? []).some(error => TIMED_OUT.test(error.message ?? ''))
+      const ms = (state === 'passed' || state === 'failed') && diagnostic ? { ms: Math.round(diagnostic.duration) } : {}
       // 同一个文件跑在几个 project 里时各算一个测试：名字前面带上 project 名（和 Playwright 一样）
       const project = test.project.name
       const name = `${project ? `[${project}] ` : ''}${test.fullName}`
-      lines.push(`${JSON.stringify({ file: module.moduleId, line: test.location?.line, ancestors, name, status: state, ...(retried ? { retried } : {}) })}\n`)
+      lines.push(`${JSON.stringify({ file: module.moduleId, line: test.location?.line, ancestors, name, status: state, ...(retried ? { retried } : {}), ...(timedOut ? { timedOut } : {}), ...ms })}\n`)
     }
   }
   return lines.join('')

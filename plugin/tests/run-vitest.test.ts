@@ -112,11 +112,16 @@ describe('testpace run vitest', () => {
     assert.doesNotMatch(r.out, /没跑到/)
   })
 
-  test('交回每个测试的结果：名字带外层各级分组，重试之后才过的标出来', () => {
+  test('交回每个测试的结果和用时：名字带外层各级分组，重试之后才过的、超时没过的标出来', () => {
     write('retry.test.ts', "import { expect, test } from 'vitest'\nlet n = 0\ntest('第二次才过', { retry: 1 }, () => {\n  n += 1\n  expect(n).toBe(2)\n})\n")
     const r = reported(dir, ['run', 'vitest', '--cwd', 'app', 'app/retry.test.ts', 'app/nested.test.ts'], { ...ENV, TMPDIR: tmp })
     assert.equal(r.code, 0, r.out)
     assert.deepEqual(r.results, ['passed 外层 > 内层 > 对', 'passed 重试后 第二次才过'])
+
+    write('slow.test.ts', "import { expect, test } from 'vitest'\ntest('等太久', { timeout: 50 }, () => new Promise(resolve => setTimeout(resolve, 500)))\ntest('算错', () => { expect(1 + 1).toBe(3) })\n")
+    const slow = reported(dir, ['run', 'vitest', '--cwd', 'app', 'app/slow.test.ts'], { ...ENV, TMPDIR: tmp })
+    assert.equal(slow.code, 1, slow.out)
+    assert.deepEqual(slow.results, ['failed 算错', 'failed 超时 等太久'])
 
     // 同一个文件跑在几个 project 里：名字前面带 project 名，各算一个
     write('projects.config.mjs', "export default { test: { projects: [{ test: { name: '甲', include: ['nested.test.ts'] } }, { test: { name: '乙', include: ['nested.test.ts'] } }] } }\n")

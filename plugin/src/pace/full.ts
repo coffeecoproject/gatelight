@@ -8,6 +8,7 @@ import type { FullPart } from '../base/module.ts'
 import type { Repo } from '../base/repo.ts'
 import { loadConfig } from './config.ts'
 import { unconfirmedChanges } from './consent.ts'
+import { measureSlowdown } from './durations.ts'
 import type { PaceRun } from './record.ts'
 import { FULL_STEP, TESTS_STEP } from './report.ts'
 import { describeTests, failedTests, noteResults, reached, readResults, RESULTS_ENV, resultsFile, unclearFailures, unreported, unreportedText, wholeFiles } from './results.ts'
@@ -38,11 +39,13 @@ export function fullPart(repo: Repo): FullPart | { problem: string } {
       const ran = failedStep === undefined || failedStep === TESTS_STEP
       const silent = ran ? unreported(tests, results) : []
       const text = unreportedText(files, silent, reached(results).length, failedStep !== undefined)
+      const slowdown = measureSlowdown(repo.store, 'full', results)
       return {
         fields: {
           tests: tests.length,
           ...(results.length > 0 ? { failed: failedTests(results) } : {}),
           ...(unclearFailures(results) ? { unclearFailures: true } : {}),
+          ...(slowdown === undefined ? {} : { slowdown }),
           ...(silent.length > 0 ? { notRun: silent } : {}),
         },
         problems: failedStep === undefined && text ? [text] : [],

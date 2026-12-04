@@ -1,4 +1,4 @@
-// testpace run node-test 的计数报告器：每个跑过或被跳过的测试写一行 {file, line, ancestors, name, status}（见 targets.ts 的 Ran），
+// testpace run node-test 的计数报告器：每个跑过或被跳过的测试写一行 {file, line, ancestors, name, status, timedOut, ms}（见 targets.ts 的 Ran），
 // testpace 跑完按给的文件和行核对。由项目的 node 加载，写成 .mjs，不靠 node 直接运行 TypeScript。node:test 不重试，没有 retried。
 //
 // 外层各级的行和名字：node:test 的 test:start、test:pass、test:fail 都按声明的顺序发，nesting 是层级。
@@ -29,6 +29,8 @@ export default async function* reporter(source) {
     const status = skipped ? 'skipped' : event.type === 'test:pass' ? 'passed' : 'failed'
     const outer = (open.get(file) ?? []).slice(0, nesting)
     const ancestors = outer.map(level => level.line)
-    yield `${JSON.stringify({ file, line, ancestors, name: [...outer.map(level => level.name), name].join(' > '), status })}\n`
+    const timedOut = status === 'failed' && details?.error?.failureType === 'testTimeoutFailure'
+    const ms = skipped || details?.duration_ms === undefined ? {} : { ms: Math.round(details.duration_ms) }
+    yield `${JSON.stringify({ file, line, ancestors, name: [...outer.map(level => level.name), name].join(' > '), status, ...(timedOut ? { timedOut } : {}), ...ms })}\n`
   }
 }

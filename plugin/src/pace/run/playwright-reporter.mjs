@@ -1,5 +1,5 @@
 // testpace run playwright 的计数报告器：经 PW_TEST_REPORTER 加在项目自己的报告器后面（不换掉它们），
-// 跑完把每个跑过或被跳过的测试往 TESTPACE_REPORT 写一行 {file, line, ancestors, name, status, retried}（见 targets.ts 的 Ran），testpace 按给的文件和行核对。
+// 跑完把每个跑过或被跳过的测试往 TESTPACE_REPORT 写一行 {file, line, ancestors, name, status, retried, timedOut, ms}（见 targets.ts 的 Ran），testpace 按给的文件和行核对。
 // 由项目的 Playwright 加载，写成 .mjs，不靠 node 直接运行 TypeScript。
 //
 // 配置写错时 Playwright 不起报告器，不写报告，testpace 不核对；全局准备（globalSetup）出错时选好了测试、一个没跑，照样写。
@@ -9,6 +9,9 @@
 // 但点名是哪几个，重跑没过的测试时一起带上（只重跑没过的那一行，它们还是不跑）。
 // 多个 project 时同一个测试各算一次，名字前带上 project 的名字；重试的按最后一次算，重试后才过的记 retried。
 import { writeFileSync } from 'node:fs'
+
+/** 一步超了它自己的时限（test.step 带 timeout）：Playwright 当普通的错报，测试不记成超时，只能认这句。 */
+const STEP_TIMED_OUT = /Step timeout of \d+ms exceeded/
 
 export default class TestpaceCount {
   // 不往屏幕上写：Playwright 见所有报告器都不写屏幕时会自己补一个，加了它不改变项目原来的输出
@@ -42,7 +45,9 @@ export default class TestpaceCount {
       const project = parent?.parent?.type === 'project' ? parent.parent.title : ''
       const name = `${project ? `[${project}] ` : ''}${titles.join(' > ')}`
       const retried = status === 'passed' && test.outcome() === 'flaky'
-      lines.push(JSON.stringify({ file: test.location.file, line: test.location.line, ancestors, name, status, ...(retried ? { retried } : {}) }))
+      const timedOut = status === 'failed' && (last.status === 'timedOut' || last.errors.some(error => STEP_TIMED_OUT.test(error.message ?? '')))
+      const ms = status === 'passed' || status === 'failed' ? { ms: last.duration } : {}
+      lines.push(JSON.stringify({ file: test.location.file, line: test.location.line, ancestors, name, status, ...(retried ? { retried } : {}), ...(timedOut ? { timedOut } : {}), ...ms }))
     }
     writeFileSync(process.env.TESTPACE_REPORT, lines.map(line => `${line}\n`).join(''))
   }

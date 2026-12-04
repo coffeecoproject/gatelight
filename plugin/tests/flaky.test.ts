@@ -7,6 +7,7 @@ import { readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, test } from 'node:test'
 import { handle } from '../src/base/hook.ts'
+import { MASS } from '../src/pace/results.ts'
 import { commit, ENV, runs, sampleRepo, setConfig, tempDir, testpace } from './helpers.ts'
 
 /**
@@ -81,7 +82,8 @@ describe('时好时坏的测试', () => {
     assert.equal(full.code, 1, full.out)
     const rerun = testpace(repo, ['files', 'tests/flip.test.mjs:5'], env)
     assert.equal(rerun.code, 0, rerun.out)
-    assert.match(rerun.out, new RegExp(`时好时坏：${FLIP_TEST.source} 这次过了.+跑法不一样：没过那次在整组里跑，过了那次按 文件:行号 跑，多半是测试之间有先后依赖或共用数据。`))
+    assert.match(rerun.out, new RegExp(`时好时坏：${FLIP_TEST.source} 这次过了.+跑法不一样：没过那次在整组里跑，过了那次按 文件:行号 跑。`))
+    assert.doesNotMatch(rerun.out, /多半是/)
     assert.match(listed(repo, env), /证明修好：testpace files --repeat 3 tests\/flip\.test\.mjs\n/)
 
     const other = flipRepo('0')
@@ -143,7 +145,7 @@ describe('时好时坏的测试', () => {
     assert.equal(testpace(repo, ['files', 'tests/flip.test.mjs:5'], env).code, 1)
     const passed = testpace(repo, ['files', 'tests/flip.test.mjs', 'tests/price.test.mjs'], env)
     assert.equal(passed.code, 0, passed.out)
-    const how = '跑法不一样：没过那次按 文件:行号 跑，过了那次整个文件和别的测试文件一起跑，多半是测试之间有先后依赖或共用数据。'
+    const how = '跑法不一样：没过那次按 文件:行号 跑，过了那次整个文件和别的测试文件一起跑。'
     assert.match(passed.out, new RegExp(`时好时坏：${FLIP_TEST.source} 这次过了.+${how}`))
     assert.match(
       listed(repo, env),
@@ -271,6 +273,67 @@ describe('时好时坏的测试', () => {
   })
 })
 
+describe('机器忙时超时', () => {
+  /**
+   * 十个测试各等 BUSY_DELAY 毫秒，用来比这次比平时慢几倍（靠等待而不是算，跑测试的机器忙不忙都比得准）；
+   * 「赶时间」的时限是 BUSY_TIMEOUT 毫秒；给了 BUSY_FAIL 时「看运气」断言没过。
+   */
+  const BUSY = `import { test } from 'node:test'
+const delay = Number(process.env.BUSY_DELAY ?? '20')
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
+for (let i = 1; i <= 10; i += 1) test(\`慢慢来 \${i}\`, () => wait(delay))
+test('赶时间', { timeout: Number(process.env.BUSY_TIMEOUT ?? '5000') }, () => wait(delay))
+test('看运气', () => { if (process.env.BUSY_FAIL) throw new Error('没过') })
+`
+
+  function busyRepo(): { repo: string; env: NodeJS.ProcessEnv } {
+    const repo = sampleRepo()
+    setConfig(repo, { files: 'testpace run node-test' })
+    commit(repo, '配置')
+    writeFileSync(join(repo, 'tests', 'busy.test.mjs'), BUSY)
+    const env = { ...ENV, BUSY_DELAY: '20' }
+    const usual = testpace(repo, ['files', 'tests/busy.test.mjs'], env)
+    assert.equal(usual.code, 0, usual.out)
+    assert.equal(runs(repo).at(-1)!.slowdown, undefined, '还没有平时的用时，比不了')
+    return { repo, env }
+  }
+
+  test('比平时慢得多的那次超时没过：当场说多半是机器忙；之后过了不算时好时坏。同一次里不是超时的照样算', () => {
+    const { repo, env } = busyRepo()
+    const slow = testpace(repo, ['files', 'tests/busy.test.mjs'], { ...env, BUSY_DELAY: '80', BUSY_TIMEOUT: '50', BUSY_FAIL: '1' })
+    assert.equal(slow.code, 1, slow.out)
+    const record = runs(repo).at(-1)!
+    assert.ok((record.slowdown as number) >= 1.5, `slowdown ${record.slowdown}`)
+    assert.deepEqual(record.failed, [
+      { file: 'tests/busy.test.mjs', line: 5, name: '赶时间', timedOut: true },
+      { file: 'tests/busy.test.mjs', line: 6, name: '看运气' },
+    ])
+    assert.match(slow.out, /这次跑得比平时慢 [\d.]+ 倍，这些没过是超时：tests\/busy\.test\.mjs:5 「赶时间」。多半是机器忙（同时在跑别的测试），不算时好时坏：等机器空了再跑/)
+    assert.doesNotMatch(slow.out, /看运气」。多半是机器忙/)
+
+    const quiet = testpace(repo, ['files', 'tests/busy.test.mjs'], env)
+    assert.equal(quiet.code, 0, quiet.out)
+    assert.match(quiet.out, /这些这次过了，同一份代码上次没过是机器忙时超时、或那次大面积没过，不算时好时坏：tests\/busy\.test\.mjs:5 「赶时间」。/)
+    assert.match(quiet.out, /时好时坏：tests\/busy\.test\.mjs:6 「看运气」 这次过了/)
+    assert.doesNotMatch(quiet.out, /^时好时坏：tests\/busy\.test\.mjs:5/m)
+    const status = testpace(repo, ['status'], env).out
+    assert.match(status, /时好时坏的测试（1 个/)
+    assert.doesNotMatch(status, /赶时间/)
+  })
+
+  test('超时没过、但这次不比平时慢：照样算时好时坏', () => {
+    const { repo, env } = busyRepo()
+    const timeout = testpace(repo, ['files', 'tests/busy.test.mjs'], { ...env, BUSY_TIMEOUT: '5' })
+    assert.equal(timeout.code, 1, timeout.out)
+    const record = runs(repo).at(-1)!
+    assert.ok((record.slowdown as number) < 1.5, `slowdown ${record.slowdown}`)
+    assert.doesNotMatch(timeout.out, /机器忙/)
+    const again = testpace(repo, ['files', 'tests/busy.test.mjs'], env)
+    assert.equal(again.code, 0, again.out)
+    assert.match(again.out, /时好时坏：tests\/busy\.test\.mjs:5 「赶时间」 这次过了/)
+  })
+})
+
 describe('几轮没过', () => {
   const FAILING = (round: number) => `import { test } from 'node:test'\nimport assert from 'node:assert/strict'\n// 第 ${round} 轮的改法\ntest('总是不对', () => assert.equal(1 + 1, 3))\n`
   const PASSING = "import { test } from 'node:test'\nimport assert from 'node:assert/strict'\n// 修好了\ntest('总是不对', () => assert.equal(1 + 1, 2))\n"
@@ -295,5 +358,32 @@ describe('几轮没过', () => {
 
     assert.equal(round(PASSING).code, 0)
     assert.doesNotMatch(round(FAILING(4)).out, /先别接着试/, '过了之后重新数')
+  })
+})
+
+describe('大面积没过', () => {
+  test('一次没过 MASS 个以上：当场说先找共同的原因，之后过了不算时好时坏；少一个就照样算', () => {
+    const repo = sampleRepo()
+    setConfig(repo, { files: 'testpace run node-test' })
+    commit(repo, '配置')
+    // 前 BROKEN 个测试没过，像环境出了问题时一起连不上
+    writeFileSync(
+      join(repo, 'tests', 'mass.test.mjs'),
+      `import { test } from 'node:test'\nconst broken = Number(process.env.BROKEN ?? '0')\nfor (let i = 1; i <= ${MASS}; i += 1) test(\`连环境 \${i}\`, () => { if (i <= broken) throw new Error('连不上') })\n`,
+    )
+    const down = testpace(repo, ['files', 'tests/mass.test.mjs'], { ...ENV, BROKEN: String(MASS) })
+    assert.equal(down.code, 1, down.out)
+    assert.match(down.out, new RegExp(`这次有 ${MASS} 个测试没过，多半不是它们各自的毛病，是共同的原因`))
+    const up = testpace(repo, ['files', 'tests/mass.test.mjs'], ENV)
+    assert.equal(up.code, 0, up.out)
+    assert.match(up.out, /这些这次过了，同一份代码上次没过是机器忙时超时、或那次大面积没过，不算时好时坏：tests\/mass\.test\.mjs:3 「连环境 1」/)
+    assert.doesNotMatch(up.out, /^时好时坏：/m)
+
+    const few = testpace(repo, ['files', 'tests/mass.test.mjs'], { ...ENV, BROKEN: String(MASS - 1) })
+    assert.equal(few.code, 1, few.out)
+    assert.doesNotMatch(few.out, /共同的原因/)
+    const again = testpace(repo, ['files', 'tests/mass.test.mjs'], ENV)
+    assert.equal(again.code, 0, again.out)
+    assert.match(again.out, /^时好时坏：tests\/mass\.test\.mjs:3 「连环境 1」 这次过了/m)
   })
 })

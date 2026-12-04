@@ -76,6 +76,10 @@ export interface Ran {
   status: 'passed' | 'failed' | 'skipped' | 'notrun'
   /** 框架重试之后才过。 */
   retried?: boolean
+  /** 没过是因为超了测试的时限。 */
+  timedOut?: boolean
+  /** 跑了多少毫秒（重试的算最后一次）；跳过的、没跑到的没有。 */
+  ms?: number
 }
 
 /** 读计数报告器写的报告：每行一条 Ran。没写报告（框架在选测试之前就停了）时返回 undefined。 */

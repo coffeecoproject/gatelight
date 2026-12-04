@@ -123,11 +123,12 @@ describe('testpace run node-test', () => {
     assert.match(r.out, /--cwd 给的目录不存在：nowhere/)
   })
 
-  test('交回每个测试的结果：名字带外层各级分组，整组被跳过的记这一组；跑测试的进程看不到交结果的位置', () => {
+  test('交回每个测试的结果和用时：名字带外层各级分组，整组被跳过的记这一组，超时没过的标出来；跑测试的进程看不到交结果的位置', () => {
     writeFileSync(join(dir, 'leak.test.mjs'), "import { test } from 'node:test'\nimport assert from 'node:assert/strict'\ntest('看不到', () => assert.equal(process.env.TESTPACE_RESULTS, undefined))\n")
-    const r = reported(dir, ['run', 'node-test', 'nested.test.mjs', 'leak.test.mjs', 'failing.test.mjs'], { ...ENV, TMPDIR: tmp })
+    writeFileSync(join(dir, 'slow.test.mjs'), "import { test } from 'node:test'\ntest('等太久', { timeout: 50 }, () => new Promise(resolve => setTimeout(resolve, 500)))\n")
+    const r = reported(dir, ['run', 'node-test', 'nested.test.mjs', 'leak.test.mjs', 'failing.test.mjs', 'slow.test.mjs'], { ...ENV, TMPDIR: tmp })
     assert.equal(r.code, 1, r.out)
-    assert.deepEqual(r.results, ['failed 算错', 'passed 外层 > 内层 > 对', 'passed 看不到', 'skipped 整组先不跑'])
+    assert.deepEqual(r.results, ['failed 算错', 'failed 超时 等太久', 'passed 外层 > 内层 > 对', 'passed 看不到', 'skipped 整组先不跑'])
   })
 
   test('跑完不留临时文件', () => {
