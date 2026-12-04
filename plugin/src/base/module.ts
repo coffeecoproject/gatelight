@@ -29,9 +29,15 @@ export interface FullPart {
    * 拿得到写好的记录和这之前的全部记录）。
    * failedStep 是没过的那一段的 name（各段都过了时没有）：模块自己的段跑了、没过的，照样可以核对它跑到了什么，写进 notes。
    * problems：按跑完交回来的东西核对出的问题（比如该跑到的没跑到），一条一句、写明怎么改。各段都过了、却有问题的，整组算没过；
-   * 有哪一段没过时不看（已经算没过了）。
+   * 有哪一段没过时只记下、不算进结果（已经算没过了）。
    */
   finish?(failedStep?: string): { fields?: Record<string, unknown>; problems?: string[]; notes?(record: RunRecord, before: RunRecord[]): string[] }
+  /**
+   * 同一份代码上的上一轮整组（previous）只在这个模块的最后一段没过，前面各段都过了：模块说得清那一段里哪些没过的，
+   * 交回这一轮只重跑它们的部分（底座不再跑别的段）；说不清的不给，整组照常从头跑。
+   * 交回的部分可以用这个部分的临时文件，由这个部分的 dispose 收拾。
+   */
+  rerun?(previous: RunRecord): FullPart | undefined
   /** 这一轮结束（不管怎么结束）时收拾模块自己的临时文件。 */
   dispose?(): void
 }

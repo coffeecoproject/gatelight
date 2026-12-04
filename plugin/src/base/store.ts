@@ -40,6 +40,10 @@ export interface RunRecord {
   waiting?: string[]
   /** 整组各段的耗时，按跑的顺序；一段没过，后面的没有跑，就没有。旧版本写的记录没有。 */
   steps?: RunStep[]
+  /** 整组跑完按各模块交回的东西核对出的问题（module.ts 的 FullPart.finish）。有一段没过时也记，那时不算进结果。 */
+  problems?: string[]
+  /** 整组只重跑了同一份代码上这一次整组没过的部分（full.ts 的 rerunPart）：那次别的段、那一段里别的都过了。 */
+  rerunOf?: string
   log: string
 }
 

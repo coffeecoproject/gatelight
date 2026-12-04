@@ -235,13 +235,18 @@ describe('报告的统计', () => {
     assert.equal(fileRole('pnpm-lock.yaml'), 'other')
   })
 
-  test('按周汇总落地行数和整组耗时中位数', () => {
+  test('按周汇总落地行数和整组耗时中位数；只重跑上一轮没过的测试的整组不算进中位数', () => {
     const week = 7 * 24 * 3600 * 1000
-    const runs = [run({ startedAt: 10, durationMs: 1000 }), run({ startedAt: 20, durationMs: 3000 }), run({ startedAt: week + 5, durationMs: 9000 })]
+    const runs = [
+      run({ startedAt: 10, durationMs: 1000 }),
+      run({ startedAt: 20, durationMs: 3000 }),
+      run({ startedAt: 25, durationMs: 100, rerunOf: 'r0' }),
+      run({ startedAt: week + 5, durationMs: 9000 }),
+    ]
     const landingList = [{ commit: 'c1', time: 30, files: [{ path: 'src/a.ts', added: 10 }, { path: 'src/a.test.ts', added: 25 }, { path: 'README.md', added: 99 }] }]
     const rows = weekly(runs, landingList, 0, week + 10)
     assert.deepEqual(rows, [
-      { start: 0, landings: 1, testLines: 25, codeLines: 10, fullPasses: 2, fullMedianMs: 2000 },
+      { start: 0, landings: 1, testLines: 25, codeLines: 10, fullPasses: 3, fullMedianMs: 2000 },
       { start: week, landings: 0, testLines: 0, codeLines: 0, fullPasses: 1, fullMedianMs: 9000 },
     ])
   })
@@ -263,7 +268,7 @@ describe('报告的统计', () => {
     assert.match(text, /fast 平均 30秒，超过 20 秒/)
   })
 
-  test('整组的时间花在哪一段：每段跑到几次、平均、合计、占比；没记分段的整组不算', () => {
+  test('整组的时间花在哪一段：每段跑到几次、平均、合计、占比；没记分段的、只重跑上一轮没过的测试的整组不算', () => {
     const now = 100 * 24 * 3600 * 1000
     const check = (durationMs: number) => ({ kind: 'craft', name: '测试写法的检查（testcraft check）', durationMs })
     const runs = [
@@ -274,6 +279,8 @@ describe('报告的统计', () => {
       run({ startedAt: now - 1000, steps: [check(0), { kind: 'full', durationMs: 10_000 }, { kind: 'tests', durationMs: 100_000 }] }),
       // 旧版本写的记录没有分段
       run({ startedAt: now - 500 }),
+      // 只重跑了上一轮没过的测试
+      run({ startedAt: now - 400, rerunOf: 'r0', steps: [{ kind: 'tests', name: '全部测试', durationMs: 5_000 }] }),
     ]
     assert.deepEqual(fullSteps(runs), {
       fulls: 3,

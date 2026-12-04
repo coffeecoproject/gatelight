@@ -61,7 +61,7 @@ describe('testpace full', () => {
     assert.equal(r.code, 1)
     assert.match(r.out, /^整组失败：全部测试（2 个文件）没通过（退出码 1）· 用时 \d+秒\n--- 输出节选 ---\n/)
     assert.match(r.out, /yuan shows two decimals/)
-    assert.match(r.out, /完整日志：.+\.log\n$/)
+    assert.match(r.out, /\n完整日志：.+\.log\n/)
     assert.equal(runs(repo).at(-1)!.result, 'fail')
   })
 
