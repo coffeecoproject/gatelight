@@ -17,6 +17,7 @@ import { spawnSync } from 'node:child_process'
 import { type Database, internalOf, PUBLIC_SCHEMA, runtimeOf, SHARED_SCHEMA, type SchemaOwner, schemaLabel } from './database.ts'
 import { crossing, expectedSearchPath, FIXES, nameClashes, searchPathOk, writtenApis } from './dbrules.ts'
 import type { Module } from './layout.ts'
+import { notStarted } from './migrate.ts'
 import type { Violation } from './rules.ts'
 import { parseSearchPath, statements } from './sql.ts'
 
@@ -182,7 +183,8 @@ function parseCatalog(text: string): Catalog | undefined {
 export function readCatalog(root: string, command: string): { ok: true; value: Catalog } | { ok: false; problem: string } {
   const r = spawnSync('/bin/sh', ['-c', command], { cwd: root, input: CATALOG_SQL, encoding: 'utf8', maxBuffer: 1024 * 1024 * 1024 })
   const said = (): string => (r.stderr || r.stdout || '').trim().split('\n').slice(0, 5).join('\n')
-  if (r.error) return { ok: false, problem: `执行 SQL 的命令没跑起来（${command}）：${r.error.message}` }
+  const error = notStarted(r)
+  if (error !== undefined) return { ok: false, problem: `执行 SQL 的命令没跑起来（${command}）：${error}` }
   if (r.status !== 0) return { ok: false, problem: `执行 SQL 的命令失败（退出码 ${r.status}，命令：${command}）：${said()}` }
   const line = r.stdout.split('\n').find(text => text.startsWith(MARKER))
   if (line === undefined) return { ok: false, problem: `执行 SQL 的命令没输出查询结果（命令：${command}；它要把标准输入的 SQL 交给 psql 执行）：${said()}` }

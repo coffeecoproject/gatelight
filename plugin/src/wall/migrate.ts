@@ -3,7 +3,7 @@
 // 要 Postgres 16 以上：成员关系按条设 INHERIT FALSE、SET TRUE，建角色的账号只能管自己建的角色（别人建的同名角色会被拒，不会被借用）。
 
 import { createHash } from 'node:crypto'
-import { spawnSync } from 'node:child_process'
+import { spawnSync, type SpawnSyncReturns } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { apiOf, type Database, groupOf, internalOf, runtimeOf, SHARED_SCHEMA } from './database.ts'
@@ -241,8 +241,20 @@ END`),
 /** 读迁移文件：路径相对仓库根目录。 */
 export const fileReader = (root: string) => (path: string): string => readFileSync(join(root, path), 'utf8')
 
+/**
+ * 执行 SQL 的命令（在 sh 里跑）没跑起来的原因；跑了、有退出码的为 undefined。
+ * 命令没读完标准输入的 SQL 就退出了（命令不存在时 sh 退出码 127、连不上库）时，往它的标准输入写会碰到 EPIPE。
+ * 碰不碰得到看 SQL 有多长、机器忙不忙：它其实跑了，按退出码说，同一种失败不报两种话。
+ */
+export function notStarted(r: SpawnSyncReturns<unknown>): string | undefined {
+  if (!r.error) return undefined
+  const exitedEarly = (r.error as NodeJS.ErrnoException).code === 'EPIPE' && r.status !== null && r.status !== 0
+  return exitedEarly ? undefined : r.error.message
+}
+
 /** 把脚本从标准输入交给项目给的命令（在 sh 里跑），输出原样给用户。status：命令的退出码；没跑起来时有 error。 */
 export function runScript(root: string, command: string, script: string): { status: number | null; error?: string } {
   const r = spawnSync('/bin/sh', ['-c', command], { cwd: root, input: script, stdio: ['pipe', 'inherit', 'inherit'] })
-  return r.error ? { status: null, error: r.error.message } : { status: r.status }
+  const error = notStarted(r)
+  return error === undefined ? { status: r.status } : { status: null, error }
 }
