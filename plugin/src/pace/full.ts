@@ -1,8 +1,8 @@
 // 整组里"跑测试"的部分（base/module.ts 的 fullPart）：测试以外的检查（full），再把 tests 规则找到的全部测试文件交给 files。
 // 测试由这里按规则找出来，不靠谁记得把新测试加进整组。跑完读回每个测试的结果：记下没过的，认时好时坏和几轮没过的；
 // 交给 files 的文件有没交回结果的（results.ts 的 unreported），各段都过了的整组算没过，全部测试那一段没过的照样点名。
-// 最可能挂的测试先跑（firstTests），它们有没过的整组就停；同一份代码上一轮跑完了全部测试、只有那一段没过、说得清是哪些测试的，
-// 这一轮只重跑它们（rerunFailed）。
+// 最可能挂的测试先跑（firstTests），它们有没过的整组就停；同一份代码上一轮只在跑测试这里没过、说得清是哪些测试的，
+// 这一轮只重跑它们、再跑上次停下没跑到的（rerunFailed）。
 
 import { when } from '../base/format.ts'
 import { forkPoint } from '../base/git.ts'
@@ -50,7 +50,7 @@ export function fullPart(repo: Repo, checksOnly?: boolean): FullPart | { problem
       const silent = unreported(handed, results)
       const text = unreportedText(files, silent, reached(results).length, failedStep !== undefined)
       const slowdown = measureSlowdown(repo.store, 'full', results)
-      const stopped = failedStep === FIRST_STEP ? [`先跑的 ${first.length} 个文件里有没过的，其余 ${rest.length} 个没跑。修好后整组从头跑，没过的还排在最前面；代码没改再跑也是从头跑。`] : []
+      const stopped = failedStep === FIRST_STEP ? [`先跑的 ${first.length} 个文件里有没过的，其余 ${rest.length} 个没跑。修好后整组从头跑，没过的还排在最前面。`] : []
       return {
         fields: {
           tests: tests.length,
@@ -58,6 +58,7 @@ export function fullPart(repo: Repo, checksOnly?: boolean): FullPart | { problem
           ...(unclearFailures(results) ? { unclearFailures: true } : {}),
           ...(slowdown === undefined ? {} : { slowdown }),
           ...(silent.length > 0 ? { notRun: silent } : {}),
+          ...(failedStep === FIRST_STEP ? { rest } : {}),
         },
         problems: failedStep === undefined && text ? [text] : [],
         notes: (record, before) => [
@@ -88,24 +89,33 @@ function firstTests(repo: Repo, config: Config, tests: string[]): string[] {
 }
 
 /**
- * 上一轮整组（同一份代码）跑完了全部测试、只有那一段没过：这一轮只把那次没过的测试（文件:行号）交给 files 重跑，它们都过了，整组才算过。
- * 停在先跑的测试那段的不算（其余的没跑过），整组从头跑。
- * 说不清那一段为什么没过的不重跑，整组从头跑：一个没过的测试都没认出来（失败不在测试里），有文件没交回结果（里面的测试没验证到），
- * 有没过的同名分不清。
+ * 上一轮整组（同一份代码）只在跑测试这里没过：这一轮只把那次没过的测试（文件:行号）交给 files 重跑；那次停在先跑的测试那段的，
+ * 再把没跑到的其余文件交给 files（先跑的那批里过了的不再跑）。都过了，整组才算过。
+ * 说不清为什么没过的不重跑，整组从头跑：一个没过的测试都没认出来（失败不在测试里），有文件没交回结果（里面的测试没验证到），
+ * 有没过的同名分不清。上一轮本身是只重跑的：重跑的测试又没过（retriedFailed），整组从头跑；没过的只是那次头一回跑的，接着只重跑它们。
  */
 function rerunFailed(repo: Repo, previous: PaceRun, files: string, env: Record<string, string>, resultsPath: string): FullPart | undefined {
-  if (previous.steps?.at(-1)?.name !== TESTS_STEP) return undefined
+  const stoppedAt = previous.steps?.at(-1)?.name
+  const rest = stoppedAt === TESTS_STEP ? [] : stoppedAt === FIRST_STEP ? previous.rest : undefined
   const failed = previous.failed ?? []
-  if (failed.length === 0 || previous.notRun?.length || previous.unclearFailures) return undefined
+  if (!rest || failed.length === 0 || previous.notRun?.length || previous.unclearFailures) return undefined
+  if (previous.rerunOf && retriedFailed(repo, previous)) return undefined
   const targets = [...new Set(failed.map(test => (test.line === undefined ? test.file : `${test.file}:${test.line}`)))]
-  const title = `${TESTS_STEP}（只重跑上一轮没过的 ${failed.length} 个测试）`
+  const step = (name: string, what: string, args: string[]): FullStep => ({ kind: 'tests', name, title: `${name}（${what}）`, header: `${name}（${what}）：${files}`, command: files, args })
+  const retry = `只重跑上一轮没过的 ${failed.length} 个测试`
+  const steps = rest.length > 0 ? [step(FIRST_STEP, retry, targets), step(TESTS_STEP, `上一轮没跑到的其余 ${rest.length} 个文件`, rest)] : [step(TESTS_STEP, retry, targets)]
   return {
-    steps: [{ kind: 'tests', name: TESTS_STEP, title, header: `${title}：${files}`, command: files, args: targets }],
-    summary: `上一轮整组（${when(previous.startedAt)}）在同一份代码上只有 ${failed.length} 个测试没过，这次只重跑了它们`,
+    steps,
+    summary:
+      rest.length > 0
+        ? `上一轮整组（${when(previous.startedAt)}）在同一份代码上停在先跑的测试，这次只重跑了那时没过的 ${failed.length} 个测试、跑了没跑到的其余 ${rest.length} 个文件`
+        : `上一轮整组（${when(previous.startedAt)}）在同一份代码上只有 ${failed.length} 个测试没过，这次只重跑了它们`,
     env,
     finish(failedStep) {
       const results = readResults(resultsPath, repo.root)
-      const silent = unreported(targets, results)
+      // 停在重跑那段的，其余的没交给 files
+      const handed = failedStep === FIRST_STEP ? targets : [...targets, ...rest]
+      const silent = unreported(handed, results)
       const text = unreportedText(files, silent, reached(results).length, failedStep !== undefined)
       const passed = new Set(results.filter(test => test.status === 'passed').map(testKey))
       const missed = failed.filter(test => !passed.has(testKey(test)))
@@ -114,7 +124,7 @@ function rerunFailed(repo: Repo, previous: PaceRun, files: string, env: Record<s
       if (failedStep === undefined && missed.length) problems.push(`上一轮没过的这些测试这次没交回通过的结果：${describeTests(missed)}。`)
       return {
         fields: {
-          files: targets,
+          files: handed,
           ...(results.length > 0 ? { failed: failedTests(results) } : {}),
           ...(unclearFailures(results) ? { unclearFailures: true } : {}),
           ...(silent.length > 0 ? { notRun: silent } : {}),
@@ -123,9 +133,17 @@ function rerunFailed(repo: Repo, previous: PaceRun, files: string, env: Record<s
         notes: (record, before) => [
           ...(failedStep !== undefined && text ? [text] : []),
           ...(failedStep === undefined && problems.length === 0 ? [`重跑过了的：${describeTests(failed)}。上一轮没过那次的日志：${previous.log}`] : []),
-          ...noteResults(repo, { record: record as PaceRun, results, before: before as PaceRun[], whole: wholeFiles(targets) }),
+          ...noteResults(repo, { record: record as PaceRun, results, before: before as PaceRun[], whole: wholeFiles(handed) }),
         ],
       }
     },
   }
+}
+
+/** 只重跑的那一轮（rerun）里，重跑的测试（它接着的那一轮没过的）又没过：没过两次，不再接着只重跑。找不到那一轮的记录也算。 */
+function retriedFailed(repo: Repo, rerun: PaceRun): boolean {
+  const retried = (repo.store.readRuns() as PaceRun[]).find(run => run.id === rerun.rerunOf)
+  if (!retried) return true
+  const keys = new Set((retried.failed ?? []).map(testKey))
+  return (rerun.failed ?? []).some(test => keys.has(testKey(test)))
 }

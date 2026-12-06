@@ -220,18 +220,18 @@ async function run(ctx: Repo, sessionId: string | undefined, ignore: string[], p
 /**
  * 同一份代码上最近一次整组只在最后那个模块里没过（前面各模块的段都过了，跑完核对也没问题，同一版 testpace 跑的），那个模块说得清
  * 哪些没过时，这一轮只跑模块交回的重跑部分：别的段、那一段里别的，在这份代码上已经过了。
- * 那次本身是只重跑的不再接着：重跑还没过，下一轮从头跑。
+ * 那次本身是只重跑的：它只跑了那个模块的部分（前面各段在它接着的那一轮里过了），能不能再接着由模块认。
  */
 function rerunPart(runs: RunRecord[], tree: string, parts: FullPart[]): { previous: RunRecord; part: FullPart } | undefined {
   const previous = runs.filter(run => run.kind === 'full' && run.tree === tree).sort((a, b) => b.startedAt - a.startedAt)[0]
   if (!previous || previous.result !== 'fail' || previous.treeAtEnd !== tree) return undefined
-  if (previous.version !== VERSION || previous.rerunOf || previous.problems?.length) return undefined
+  if (previous.version !== VERSION || previous.problems?.length) return undefined
   const last = parts.findLast(part => part.steps.length > 0)
   if (!last) return undefined
   // 最后那个模块自己的段每轮可以分得不一样（比如先跑哪些测试），跑到了哪、在哪没过由它的 rerun 认
   const earlier = parts.slice(0, parts.indexOf(last)).flatMap(part => part.steps.map(step => step.name))
   const ran = (previous.steps ?? []).map(step => step.name)
-  if (ran.length <= earlier.length || earlier.some((name, index) => ran[index] !== name)) return undefined
+  if (!previous.rerunOf && (ran.length <= earlier.length || earlier.some((name, index) => ran[index] !== name))) return undefined
   const part = last.rerun?.(previous)
   return part ? { previous, part } : undefined
 }

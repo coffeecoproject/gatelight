@@ -11,7 +11,7 @@ import { type FailedTest, failedTests, noteResults, reached, readResults, RESULT
 /** 这个模块跑的命令的记录：fast、files，和整组（full，底座跑的，带着这个模块加的字段）。 */
 export interface PaceRun extends RunRecord {
   kind: CommandKey
-  /** files 命令的参数：测试文件，或 文件:行号。整组只重跑上一轮没过的测试时，是交给 files 重跑的那些。 */
+  /** files 命令的参数：测试文件，或 文件:行号。整组只重跑上一轮没过的测试时，是交给 files 的那些（没过的测试，和上一轮停下没跑到的文件）。 */
   files?: string[]
   /** 整组：tests 规则找到、交给 files 跑的测试文件数。 */
   tests?: number
@@ -23,6 +23,8 @@ export interface PaceRun extends RunRecord {
   slowdown?: number
   /** 交给 files 的测试文件里一条结果都没交回的（没跑到），见 results.ts 的 unreported。 */
   notRun?: string[]
+  /** 整组停在先跑的测试那段时，没交给 files 的其余测试文件：同一份代码再跑整组时只重跑没过的，再跑上它们。 */
+  rest?: string[]
   /** testpace files --repeat 连跑的第几次（从 1 起）、共几次。 */
   repeat?: { index: number; of: number }
 }
