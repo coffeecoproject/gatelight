@@ -33,7 +33,7 @@ export interface FullPart {
    */
   finish?(failedStep?: string): { fields?: Record<string, unknown>; problems?: string[]; notes?(record: RunRecord, before: RunRecord[]): string[] }
   /**
-   * 同一份代码上的上一轮整组（previous）只在这个模块的最后一段没过，前面各段都过了：模块说得清那一段里哪些没过的，
+   * 同一份代码上的上一轮整组（previous）只在这个模块里没过，前面各模块的段都过了：模块认它自己的段跑到了哪、在哪没过，说得清哪些没过的，
    * 交回这一轮只重跑它们的部分（底座不再跑别的段）；说不清的不给，整组照常从头跑。
    * 交回的部分可以用这个部分的临时文件，由这个部分的 dispose 收拾。
    */
@@ -80,8 +80,11 @@ export interface Module {
    */
   unfinished?(repo: Repo, sessionId: string, seen: (key: string) => boolean, named: boolean): { keys: string[]; text: string; notice?: string } | undefined
 
-  /** 整组里这个模块的部分；现在跑不了（配置不对、没有要跑的）时给出原因。 */
-  fullPart?(repo: Repo): FullPart | { problem: string }
+  /**
+   * 整组里这个模块的部分；现在跑不了（配置不对、没有要跑的）时给出原因。
+   * checksOnly：只要测试以外的检查（testpace checks，合并前在分支上先跑），不准备测试。
+   */
+  fullPart?(repo: Repo, checksOnly?: boolean): FullPart | { problem: string }
 }
 
 let registered: Module[] = []
