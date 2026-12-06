@@ -1,5 +1,6 @@
 // 整组里的测试分两批：这个工作区上一轮整组没过的测试所在的文件、layermap 认为和这次改动相关的先跑（pace/full.ts 的 firstTests），
-// 它们有没过的整组就停；都过了再跑其余的。示例项目的 files 换成 testpace run node-test，跑真实的 testpace 命令。
+// 它们有没过的整组就停；都过了再跑其余的。停下后代码不改再跑，只重跑没过的、再跑没跑到的（pace/full.ts 的 rerunFailed）。
+// 示例项目的 files 换成 testpace run node-test，跑真实的 testpace 命令。
 // 测试第几次调用没过靠仓库外的计数文件；不测 layermap 的用没有 layermap 的环境，先跑的只有上一轮没过的。
 
 import assert from 'node:assert/strict'
@@ -7,7 +8,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, test } from 'node:test'
 import type { LayermapCheck } from '../src/pace/focused.ts'
-import { commit, fakeLayermap, runs, sampleRepo, setConfig, sh, tempDir, testpace, withoutLayermap } from './helpers.ts'
+import { agent, commit, fakeLayermap, gatedRepo, runs, sampleRepo, setConfig, sh, tempDir, testpace, withoutLayermap } from './helpers.ts'
 
 /** 每个测试各数自己第几次被调用（从 0 数），环境变量 FAIL_<名字> 里的那几次没过。 */
 const COUNT = `import { existsSync, readFileSync, writeFileSync } from 'node:fs'
@@ -44,8 +45,7 @@ interface Repo {
 }
 
 /** 示例项目，files 换成 FILES（在默认分支上提交，是项目本来就这样配），加上 flip、other、watch 三个测试文件（不提交）。 */
-function flipRepo(): Repo {
-  const repo = sampleRepo()
+function flipRepo(repo = sampleRepo()): Repo {
   setConfig(repo, { files: FILES })
   commit(repo, '配置')
   writeFileSync(join(repo, 'tests', 'count.mjs'), COUNT)
@@ -172,23 +172,128 @@ describe('整组里先跑上一轮没过的、和改动相关的测试', () => {
     })
   })
 
-  test('停在先跑那批的整组：失败输出里不说只重跑；代码不改再跑整组也从头跑，先跑的照旧在前', () => {
-    const { repo, env, calls } = flipRepo()
-    const fail = env({ flip: '0,1' })
-    assert.equal(testpace(repo, ['full'], fail).code, 1)
-    changeCode(repo)
-    const stopped = testpace(repo, ['full'], fail)
-    assert.equal(stopped.code, 1, stopped.out)
-    assert.deepEqual(stepNames(runs(repo).at(-1)!), [CHECK, FIRST])
-    assert.doesNotMatch(stopped.out, /代码不改再跑一次|只重跑/)
+  describe('停在先跑那批后，代码不改再跑整组', () => {
+    /** 上一轮整组 flip（和 extra 里的）没过，改一处代码再跑：先跑那批（上一轮没过的文件）里 flip 又没过，整组停在先跑那段；返回停下的那次。 */
+    const stopFirst = ({ repo, env }: Repo, fail: Record<string, string>, extra: string[] = []): ReturnType<typeof testpace> => {
+      assert.equal(testpace(repo, ['full'], env(fail)).code, 1)
+      changeCode(repo)
+      const stopped = testpace(repo, ['full'], env(fail))
+      assert.equal(stopped.code, 1, stopped.out)
+      assert.deepEqual(stepNames(runs(repo).at(-1)!), [CHECK, FIRST])
+      assert.deepEqual(handed(repo), [['tests/flip.test.mjs', ...extra].sort().join(' ')])
+      return stopped
+    }
 
-    const again = testpace(repo, ['full'], fail)
-    assert.equal(again.code, 0, again.out)
-    const record = runs(repo).at(-1)!
-    assert.equal(record.rerunOf, undefined)
-    assert.deepEqual(stepNames(record), [CHECK, FIRST, ALL])
-    assert.equal(handed(repo)[0], 'tests/flip.test.mjs')
-    assert.deepEqual([calls('other'), calls('watch')], [2, 2])
+    test('停在先跑那批的整组：失败输出说代码不改再跑只跑没过的测试和没跑到的其余文件；再跑只把它们交给 files，检查和先跑那批里过了的都不跑', () => {
+      const flip = flipRepo()
+      const { repo, env, calls } = flip
+      // 先跑那批是 flip、other：flip 又没过，other 过了
+      const fail = { flip: '0,1', other: '0' }
+      const stopped = stopFirst(flip, fail, ['tests/other.test.mjs'])
+      assert.ok(stopped.out.includes('先跑的 2 个文件里有没过的，其余 3 个没跑。修好后整组从头跑，没过的还排在最前面。'), stopped.out)
+      assert.ok(
+        stopped.out.includes('\n代码不改再跑一次 testpace full，只跑：先跑的测试（只重跑上一轮没过的 1 个测试）、全部测试（上一轮没跑到的其余 3 个文件）；别的在这份代码上已经过了。'),
+        stopped.out,
+      )
+      assert.doesNotMatch(stopped.out, /代码没改再跑也是从头跑/)
+
+      const again = testpace(repo, ['full'], env(fail))
+      assert.equal(again.code, 0, again.out)
+      const record = runs(repo).at(-1)!
+      assert.equal(record.result, 'pass')
+      assert.ok(record.rerunOf, '只重跑')
+      assert.deepEqual(stepNames(record), [FIRST, ALL])
+      assert.doesNotMatch(readFileSync(record.log as string, 'utf8'), /整组的检查/)
+      assert.deepEqual(handed(repo), ['tests/flip.test.mjs:5', 'tests/format.test.mjs tests/price.test.mjs tests/watch.test.mjs'])
+      assert.deepEqual(record.files, ['tests/flip.test.mjs:5', 'tests/format.test.mjs', 'tests/price.test.mjs', 'tests/watch.test.mjs'])
+      assert.deepEqual([calls('flip'), calls('other'), calls('watch')], [3, 2, 2])
+    })
+
+    test('只重跑没过的和没跑到的都过了：算这份代码的整组通过，合并门放行、再跑整组不重跑；status 说只重跑了没过的、跑了没跑到的其余测试', () => {
+      const flip = flipRepo(gatedRepo())
+      const { repo, env } = flip
+      stopFirst(flip, { flip: '0,1' })
+      assert.match(agent(repo, 'git add -A && git commit -qm 加测试').out, /testpace 合并门：这次要把 main 更新到/, '停在先跑那批的不放行')
+
+      const again = testpace(repo, ['full'], env({ flip: '0,1' }))
+      assert.equal(again.code, 0, again.out)
+      assert.match(
+        testpace(repo, ['status'], env()).out,
+        /最近一次整组：通过（[^）]+，用时 \d+秒，只重跑了上一轮没过的测试、跑了没跑到的其余测试，是当前代码）/,
+      )
+
+      const count = runs(repo).length
+      const third = testpace(repo, ['full'], env({ flip: '0,1' }))
+      assert.equal(third.code, 0, third.out)
+      assert.match(third.out, /^这份代码有整组通过记录（.+），不重跑。/)
+      assert.equal(runs(repo).length, count)
+
+      assert.equal(agent(repo, 'git commit -qm 加测试').code, 0, '快进到只重跑过了的这份代码')
+    })
+
+    test('重跑的测试又没过（同一个测试没过两次）：停在先跑那段，不说代码不改再跑一次；之后同一份代码从头跑全部', () => {
+      const flip = flipRepo()
+      const { repo, env, calls } = flip
+      const fail = { flip: '0,1,2' }
+      stopFirst(flip, fail)
+
+      const third = testpace(repo, ['full'], env(fail))
+      assert.equal(third.code, 1, third.out)
+      assert.match(third.out, new RegExp(`^整组失败：${FIRST}（只重跑上一轮没过的 1 个测试）没通过`))
+      assert.doesNotMatch(third.out, /代码不改再跑一次/)
+      assert.deepEqual(stepNames(runs(repo).at(-1)!), [FIRST])
+
+      const fourth = testpace(repo, ['full'], env(fail))
+      assert.equal(fourth.code, 0, fourth.out)
+      const record = runs(repo).at(-1)!
+      assert.equal(record.rerunOf, undefined)
+      assert.deepEqual(stepNames(record), [CHECK, FIRST, ALL])
+      assert.deepEqual([calls('flip'), calls('watch')], [4, 2])
+    })
+
+    test('重跑的都过了、没过的是这一轮头一回跑的其余文件里的：整组没过，说代码不改再跑只重跑它；再跑只把它（文件:行号）交给 files，过了算整组通过', () => {
+      const flip = flipRepo()
+      const { repo, env, calls } = flip
+      const fail = { flip: '0,1', other: '1' }
+      stopFirst(flip, fail)
+
+      const third = testpace(repo, ['full'], env(fail))
+      assert.equal(third.code, 1, third.out)
+      assert.match(third.out, new RegExp(`^整组失败：${ALL}（上一轮没跑到的其余 ${TEST_FILES - 1} 个文件）没通过`))
+      assert.ok(third.out.includes('\n代码不改再跑一次 testpace full，只跑：全部测试（只重跑上一轮没过的 1 个测试）；别的在这份代码上已经过了。'), third.out)
+
+      const fourth = testpace(repo, ['full'], env(fail))
+      assert.equal(fourth.code, 0, fourth.out)
+      const record = runs(repo).at(-1)!
+      assert.equal(record.result, 'pass')
+      assert.ok(record.rerunOf, '只重跑')
+      assert.deepEqual(stepNames(record), [ALL])
+      assert.deepEqual(handed(repo), ['tests/other.test.mjs:5'])
+      assert.deepEqual(record.files, ['tests/other.test.mjs:5'])
+      assert.deepEqual([calls('flip'), calls('other'), calls('watch')], [3, 3, 2])
+    })
+
+    test('停在先跑那段、有文件没交回结果的：不说代码不改再跑一次，下一轮从头跑', () => {
+      const { repo, env, calls } = flipRepo()
+      const fail = { flip: '0,1' }
+      assert.equal(testpace(repo, ['full'], env(fail)).code, 1)
+      // 一个测试都没有的文件（交不回结果），layermap 说它和改动相关，进先跑那批
+      writeFileSync(join(repo, 'tests', 'empty.test.mjs'), "import 'node:test'\n")
+      const layermap = fakeLayermap(layermapSays([{ path: 'tests/empty.test.mjs', rank: 0, why: 'calls x' }]))
+      const stopped = testpace(repo, ['full'], env(fail, layermap.env))
+      assert.equal(stopped.code, 1, stopped.out)
+      assert.deepEqual(stepNames(runs(repo).at(-1)!), [CHECK, FIRST])
+      assert.deepEqual(runs(repo).at(-1)!.notRun, ['tests/empty.test.mjs'])
+      assert.doesNotMatch(stopped.out, /代码不改再跑一次/)
+
+      // 从头跑：检查段照跑，先跑那批整个文件交给 files（empty 照旧交不回结果，整组停在先跑那段）
+      testpace(repo, ['full'], env(fail, layermap.env))
+      const record = runs(repo).at(-1)!
+      assert.equal(record.rerunOf, undefined)
+      assert.deepEqual(stepNames(record), [CHECK, FIRST])
+      assert.deepEqual(handed(repo), ['tests/flip.test.mjs tests/empty.test.mjs'])
+      assert.equal(calls('flip'), 3)
+    })
   })
 
   test('先跑的都过了、其余的有没过的：整组没过；代码不改再跑整组只重跑上一轮没过的测试，都过了算整组通过', () => {

@@ -35,6 +35,7 @@ export interface FullPart {
   /**
    * 同一份代码上的上一轮整组（previous）只在这个模块里没过，前面各模块的段都过了：模块认它自己的段跑到了哪、在哪没过，说得清哪些没过的，
    * 交回这一轮只重跑它们的部分（底座不再跑别的段）；说不清的不给，整组照常从头跑。
+   * previous 本身是只重跑的（记了 rerunOf，只跑了这个模块交回的部分）：还能不能接着只重跑，也由模块认。
    * 交回的部分可以用这个部分的临时文件，由这个部分的 dispose 收拾。
    */
   rerun?(previous: RunRecord): FullPart | undefined
