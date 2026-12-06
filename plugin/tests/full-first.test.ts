@@ -1,0 +1,227 @@
+// 整组里的测试分两批：这个工作区上一轮整组没过的测试所在的文件、layermap 认为和这次改动相关的先跑（pace/full.ts 的 firstTests），
+// 它们有没过的整组就停；都过了再跑其余的。示例项目的 files 换成 testpace run node-test，跑真实的 testpace 命令。
+// 测试第几次调用没过靠仓库外的计数文件；不测 layermap 的用没有 layermap 的环境，先跑的只有上一轮没过的。
+
+import assert from 'node:assert/strict'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { describe, test } from 'node:test'
+import type { LayermapCheck } from '../src/pace/focused.ts'
+import { commit, fakeLayermap, runs, sampleRepo, setConfig, sh, tempDir, testpace, withoutLayermap } from './helpers.ts'
+
+/** 每个测试各数自己第几次被调用（从 0 数），环境变量 FAIL_<名字> 里的那几次没过。 */
+const COUNT = `import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+
+export const call = name => {
+  const file = \`\${process.env.COUNT_DIR}/\${name}\`
+  const n = existsSync(file) ? Number(readFileSync(file, 'utf8')) : 0
+  writeFileSync(file, String(n + 1))
+  return n
+}
+export const failing = (name, n) => (process.env[\`FAIL_\${name}\`] ?? '').split(',').includes(String(n))
+`
+/** 一个测试文件，里面一个测试（在第 5 行）。 */
+const testFile = (name: string): string => `import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { call, failing } from './count.mjs'
+
+test('${name}', () => assert.ok(!failing('${name}', call('${name}')), '${name}没过'))
+`
+/** files 命令：先在日志里写一行交给它的文件，再经 testpace run 跑（交回结果）。 */
+const FILES = 'f() { echo "交给 files：$*"; testpace run node-test "$@"; }; f'
+const CHECK = '整组的检查（full）'
+const FIRST = '先跑的测试'
+const ALL = '全部测试'
+/** 示例项目自己的两个，加上 flip、other、watch。 */
+const TEST_FILES = 5
+
+interface Repo {
+  repo: string
+  /** 跑整组时的环境：没有 layermap；fail 是各测试第几次调用没过（从 0 数，逗号隔开）。 */
+  env(fail?: Record<string, string>, base?: NodeJS.ProcessEnv): NodeJS.ProcessEnv
+  /** 这个测试一共被调用了几次。 */
+  calls(name: string): number
+}
+
+/** 示例项目，files 换成 FILES（在默认分支上提交，是项目本来就这样配），加上 flip、other、watch 三个测试文件（不提交）。 */
+function flipRepo(): Repo {
+  const repo = sampleRepo()
+  setConfig(repo, { files: FILES })
+  commit(repo, '配置')
+  writeFileSync(join(repo, 'tests', 'count.mjs'), COUNT)
+  for (const name of ['flip', 'other', 'watch']) writeFileSync(join(repo, 'tests', `${name}.test.mjs`), testFile(name))
+  const dir = tempDir('testpace-first-')
+  return {
+    repo,
+    env: (fail = {}, base = withoutLayermap()) => ({ ...base, COUNT_DIR: dir, ...Object.fromEntries(Object.entries(fail).map(([name, on]) => [`FAIL_${name}`, on])) }),
+    calls: name => (existsSync(join(dir, name)) ? Number(readFileSync(join(dir, name), 'utf8')) : 0),
+  }
+}
+
+/** 改一处代码：同一份代码上的只重跑不再适用，整组从头跑。 */
+const changeCode = (repo: string, name = 'extra'): void => writeFileSync(join(repo, 'src', `${name}.mjs`), 'export const x = 1\n')
+
+const stepNames = (record: Record<string, unknown>): unknown[] => (record.steps as Array<{ name: string }>).map(step => step.name)
+/** 最近一次整组的日志里，交给 files 的各批文件（一批一行）。 */
+const handed = (repo: string): string[] => [...readFileSync(runs(repo).at(-1)!.log as string, 'utf8').matchAll(/^交给 files：(.*)$/gm)].map(match => match[1]!)
+
+const layermapSays = (tests: LayermapCheck['tests']): LayermapCheck => ({
+  files: [{ path: 'src/extra.mjs', status: 'ADDED' }],
+  tests,
+  unmapped: [],
+  incomplete: [],
+  runBy: { changed: [], truncated: false },
+  data: { columns: [], tests: [] },
+})
+
+describe('整组里先跑上一轮没过的、和改动相关的测试', () => {
+  test('先跑的测试里有没过的：整组停在这里、没过，其余的测试文件不交给 files；输出说先跑的里有没过的、其余几个没跑', () => {
+    const { repo, env, calls } = flipRepo()
+    const fail = env({ flip: '0,1' })
+    assert.equal(testpace(repo, ['full'], fail).code, 1)
+    changeCode(repo)
+
+    const r = testpace(repo, ['full'], fail)
+    assert.equal(r.code, 1, r.out)
+    assert.match(r.out, new RegExp(`^整组失败：${FIRST}（上一轮没过的、这次改动相关的 1 个文件）没通过`))
+    assert.match(r.out, /flip没过/)
+    assert.ok(r.out.includes(`先跑的 1 个文件里有没过的，其余 ${TEST_FILES - 1} 个没跑。`), r.out)
+    const record = runs(repo).at(-1)!
+    assert.equal(record.result, 'fail')
+    assert.deepEqual(stepNames(record), [CHECK, FIRST])
+    assert.deepEqual(handed(repo), ['tests/flip.test.mjs'])
+    assert.deepEqual([calls('flip'), calls('other'), calls('watch')], [2, 1, 1])
+    assert.match(testpace(repo, ['status'], fail).out, /：没有整组通过记录/)
+  })
+
+  test('先跑的是上一轮没过的测试所在的文件，加上 layermap 认为和这次改动（相对默认分支的分叉点）相关的，间接相关的也算、不设上限；上一轮没过的排在前面', () => {
+    const { repo, env } = flipRepo()
+    const related = Array.from({ length: 9 }, (_, i) => `tests/rel-${String(i + 1).padStart(2, '0')}.test.mjs`)
+    for (const path of related) writeFileSync(join(repo, path), "import { test } from 'node:test'\ntest('相关', () => {})\n")
+    commit(repo, '测试')
+    const fork = sh(repo, 'git rev-parse HEAD').trim()
+    sh(repo, 'git checkout -qb feature')
+    changeCode(repo)
+    commit(repo, '分支上的改动')
+    assert.equal(testpace(repo, ['full'], env({ flip: '0' })).code, 1)
+    changeCode(repo, 'more')
+
+    // 都只是间接相关（rank 远在 focused 选的范围之外），一共 9 个（多过 focused 在分支上选的上限）
+    const layermap = fakeLayermap(layermapSays(related.map(path => ({ path, rank: 7, why: 'imports indirectly' }))))
+    const r = testpace(repo, ['full'], env({ flip: '0' }, layermap.env))
+    assert.equal(r.code, 0, r.out)
+    assert.deepEqual(layermap.calls(), [['check', '--json', '--base', fork]])
+    assert.deepEqual(stepNames(runs(repo).at(-1)!), [CHECK, FIRST, ALL])
+    const [first, rest] = handed(repo)
+    assert.equal(first, ['tests/flip.test.mjs', ...related].join(' '))
+    assert.equal(rest, ['tests/format.test.mjs', 'tests/other.test.mjs', 'tests/price.test.mjs', 'tests/watch.test.mjs'].join(' '))
+  })
+
+  test('先跑的都过了，再跑其余的；全部测试都过了，留下整组通过记录', () => {
+    const { repo, env, calls } = flipRepo()
+    const fail = env({ flip: '0' })
+    assert.equal(testpace(repo, ['full'], fail).code, 1)
+    changeCode(repo)
+
+    const r = testpace(repo, ['full'], fail)
+    assert.equal(r.code, 0, r.out)
+    assert.match(r.out, new RegExp(`^整组通过 · ${TEST_FILES} 个测试文件`))
+    const record = runs(repo).at(-1)!
+    assert.equal(record.result, 'pass')
+    assert.deepEqual(stepNames(record), [CHECK, FIRST, ALL])
+    assert.deepEqual(handed(repo), ['tests/flip.test.mjs', 'tests/format.test.mjs tests/other.test.mjs tests/price.test.mjs tests/watch.test.mjs'])
+    assert.deepEqual([calls('flip'), calls('other'), calls('watch')], [2, 2, 2])
+    assert.match(testpace(repo, ['status'], fail).out, /最近一次整组：通过（[^）]+，是当前代码）/)
+  })
+
+  describe('选不出先跑的、或先跑的就是全部测试：测试一批跑完', () => {
+    /** 上一轮整组过了，改了代码再跑一次整组；返回这一次。 */
+    const afterPass = (layermap?: NodeJS.ProcessEnv): Repo => {
+      const flip = flipRepo()
+      assert.equal(testpace(flip.repo, ['full'], flip.env()).code, 0)
+      changeCode(flip.repo)
+      const r = testpace(flip.repo, ['full'], flip.env({}, layermap))
+      assert.equal(r.code, 0, r.out)
+      assert.match(r.out, new RegExp(`^整组通过 · ${TEST_FILES} 个测试文件`))
+      return flip
+    }
+    /** 最近一次整组跑了哪几段、交给 files 几批、全部测试那一段是不是全部文件。 */
+    const layout = (repo: string): unknown => ({
+      steps: stepNames(runs(repo).at(-1)!),
+      batches: handed(repo).length,
+      whole: readFileSync(runs(repo).at(-1)!.log as string, 'utf8').includes(`===== testpace ${ALL}（${TEST_FILES} 个文件）`),
+    })
+    const ONE_BATCH = { steps: [CHECK, ALL], batches: 1, whole: true }
+
+    test('上一轮整组过了、找不到 layermap', () => {
+      assert.deepEqual(layout(afterPass().repo), ONE_BATCH)
+    })
+
+    test('上一轮整组过了、layermap 出错', () => {
+      const layermap = fakeLayermap(layermapSays([{ path: 'tests/watch.test.mjs', rank: 0, why: 'calls x' }]))
+      assert.deepEqual(layout(afterPass({ ...layermap.env, FAKE_LAYERMAP_FAIL: '1' }).repo), ONE_BATCH)
+    })
+
+    test('上一轮整组过了、layermap 说没有相关的测试', () => {
+      assert.deepEqual(layout(afterPass(fakeLayermap(layermapSays([])).env).repo), ONE_BATCH)
+    })
+
+    test('先跑的就是全部测试', () => {
+      const all = ['flip', 'format', 'other', 'price', 'watch'].map(name => ({ path: `tests/${name}.test.mjs`, rank: 0, why: 'calls x' }))
+      assert.deepEqual(layout(afterPass(fakeLayermap(layermapSays(all)).env).repo), ONE_BATCH)
+    })
+  })
+
+  test('停在先跑那批的整组：失败输出里不说只重跑；代码不改再跑整组也从头跑，先跑的照旧在前', () => {
+    const { repo, env, calls } = flipRepo()
+    const fail = env({ flip: '0,1' })
+    assert.equal(testpace(repo, ['full'], fail).code, 1)
+    changeCode(repo)
+    const stopped = testpace(repo, ['full'], fail)
+    assert.equal(stopped.code, 1, stopped.out)
+    assert.deepEqual(stepNames(runs(repo).at(-1)!), [CHECK, FIRST])
+    assert.doesNotMatch(stopped.out, /代码不改再跑一次|只重跑/)
+
+    const again = testpace(repo, ['full'], fail)
+    assert.equal(again.code, 0, again.out)
+    const record = runs(repo).at(-1)!
+    assert.equal(record.rerunOf, undefined)
+    assert.deepEqual(stepNames(record), [CHECK, FIRST, ALL])
+    assert.equal(handed(repo)[0], 'tests/flip.test.mjs')
+    assert.deepEqual([calls('other'), calls('watch')], [2, 2])
+  })
+
+  test('先跑的都过了、其余的有没过的：整组没过；代码不改再跑整组只重跑上一轮没过的测试，都过了算整组通过', () => {
+    const { repo, env, calls } = flipRepo()
+    const fail = env({ flip: '0', other: '1' })
+    assert.equal(testpace(repo, ['full'], fail).code, 1)
+    changeCode(repo)
+    const second = testpace(repo, ['full'], fail)
+    assert.equal(second.code, 1, second.out)
+    assert.match(second.out, new RegExp(`^整组失败：${ALL}（其余 ${TEST_FILES - 1} 个文件）没通过`))
+    assert.ok(second.out.includes('\n代码不改再跑一次 testpace full，只跑：全部测试（只重跑上一轮没过的 1 个测试）；别的在这份代码上已经过了。'), second.out)
+    assert.match(testpace(repo, ['status'], fail).out, /：没有整组通过记录/)
+
+    const third = testpace(repo, ['full'], fail)
+    assert.equal(third.code, 0, third.out)
+    const record = runs(repo).at(-1)!
+    assert.equal(record.result, 'pass')
+    assert.ok(record.rerunOf, '只重跑')
+    assert.deepEqual(record.files, ['tests/other.test.mjs:5'])
+    assert.deepEqual(stepNames(record), [ALL])
+    assert.deepEqual([calls('flip'), calls('other'), calls('watch')], [2, 3, 2])
+  })
+
+  test('停在先跑那批时，只核对先跑的文件有没有交回结果：没跑的其余文件不算没交回', () => {
+    const { repo, env } = flipRepo()
+    assert.equal(testpace(repo, ['full'], env({ flip: '0,1' })).code, 1)
+    // 一个测试都没有的文件（交不回结果），layermap 说它和改动相关
+    writeFileSync(join(repo, 'tests', 'empty.test.mjs'), "import 'node:test'\n")
+    const layermap = fakeLayermap(layermapSays([{ path: 'tests/empty.test.mjs', rank: 0, why: 'calls x' }]))
+    const r = testpace(repo, ['full'], env({ flip: '0,1' }, layermap.env))
+    assert.equal(r.code, 1, r.out)
+    assert.deepEqual(stepNames(runs(repo).at(-1)!), [CHECK, FIRST])
+    assert.deepEqual(runs(repo).at(-1)!.notRun, ['tests/empty.test.mjs'])
+    assert.match(r.out, /这些一条结果都没交回：tests\/empty\.test\.mjs。/)
+  })
+})

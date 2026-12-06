@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { chmodSync, cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { after } from 'node:test'
 import { fileURLToPath } from 'node:url'
 // 先装配：把检查模块登记给底座（测试里直接调 hook 的判断、读约定时要用）
@@ -218,6 +218,15 @@ process.stdout.write(fs.readFileSync(${JSON.stringify(json)}, 'utf8'))
     env: { ...ENV, PATH: `${dir}:${ENV.PATH}` },
     calls: () => readFileSync(callsFile, 'utf8').trim().split('\n').map(line => JSON.parse(line)),
   }
+}
+
+/**
+ * 没有 layermap 的环境：PATH 里只留 git、node 所在的目录和系统目录。整组要问 layermap 哪些测试和改动相关、先跑它们；
+ * 测整组别的规则时用这个，结果不随本机装没装 layermap 变（没有 layermap 时，上一轮没过的之外没有先跑的）。
+ */
+export function withoutLayermap(env: NodeJS.ProcessEnv = ENV): NodeJS.ProcessEnv {
+  const keep = (name: string): string => dirname(execFileSync('/bin/sh', ['-c', `command -v ${name}`], { encoding: 'utf8', env }).trim())
+  return { ...env, PATH: [...new Set([keep('git'), keep('node'), '/usr/bin', '/bin'])].join(':') }
 }
 
 /** 用户在确认工具的弹窗里同意了：编号和文字要核对得上（对不上测试就失败），再记下。 */

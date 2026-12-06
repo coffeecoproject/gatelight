@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, test } from 'node:test'
-import { agent, commit, ENV, gatedRepo, runs, sampleRepo, setConfig, tempDir, testpace } from './helpers.ts'
+import { agent, commit, gatedRepo, runs, sampleRepo, setConfig, tempDir, testpace, withoutLayermap } from './helpers.ts'
 
 /** 每个测试各数自己第几次被调用（从 0 数），在 FAIL_ON 里的那几次没过。 */
 const COUNT = `import { existsSync, readFileSync, writeFileSync } from 'node:fs'
@@ -52,17 +52,21 @@ function flipRepo(failOn: string, repo = sampleRepo()): Flip {
   const counter = join(tempDir('testpace-rerun-'), 'count')
   return {
     repo,
-    env: { ...ENV, FLIP: counter, FAIL_ON: failOn },
+    // 没有 layermap：先跑的测试只有上一轮没过的，结果不随本机装没装 layermap 变
+    env: { ...withoutLayermap(), FLIP: counter, FAIL_ON: failOn },
     calls: name => (existsSync(`${counter}-${name}`) ? Number(readFileSync(`${counter}-${name}`, 'utf8')) : 0),
   }
 }
 
 const stepNames = (record: Record<string, unknown>): unknown[] => (record.steps as Array<{ name: string }>).map(step => step.name)
 
-/** 最近一次整组从头跑了：各段都跑了，不是只重跑。 */
-function ranFromScratch(repo: string): void {
+/**
+ * 最近一次整组从头跑了：各段都跑了，不是只重跑。上一轮有没过的测试的，它们所在的文件先跑（firstFailed），
+ * 其余的再跑（full-first.test.ts 测先跑的规则）。
+ */
+function ranFromScratch(repo: string, firstFailed: boolean): void {
   const last = runs(repo).at(-1)!
-  assert.deepEqual(stepNames(last), BOTH_STEPS)
+  assert.deepEqual(stepNames(last), firstFailed ? ['整组的检查（full）', '先跑的测试', '全部测试'] : BOTH_STEPS)
   assert.equal(last.rerunOf, undefined)
 }
 
@@ -117,7 +121,7 @@ describe('整组只重跑上一轮没过的测试', () => {
 
     const third = testpace(repo, ['full'], env)
     assert.equal(third.code, 0, third.out)
-    ranFromScratch(repo)
+    ranFromScratch(repo, true)
     assert.equal(calls('旁观'), 2)
   })
 
@@ -144,7 +148,7 @@ describe('整组只重跑上一轮没过的测试', () => {
       const second = testpace(repo, ['full'], env)
       assert.equal(second.code, 0, second.out)
       assert.match(second.out, /^整组通过 · 4 个测试文件/)
-      ranFromScratch(repo)
+      ranFromScratch(repo, true)
     })
 
     test('前面的段（项目的 full 检查）没过：失败时也不说只重跑', () => {
@@ -158,7 +162,7 @@ describe('整组只重跑上一轮没过的测试', () => {
       assert.doesNotMatch(first.out, /代码不改再跑一次/)
       writeFileSync(flag, '')
       assert.equal(testpace(repo, ['full'], env).code, 0)
-      ranFromScratch(repo)
+      ranFromScratch(repo, false)
     })
 
     test('有测试文件一条结果都没交回：失败时也不说只重跑', () => {
@@ -169,7 +173,7 @@ describe('整组只重跑上一轮没过的测试', () => {
       assert.deepEqual(runs(repo).at(-1)!.notRun, ['tests/empty.test.mjs'])
       assert.doesNotMatch(first.out, /代码不改再跑一次/)
       testpace(repo, ['full'], env)
-      ranFromScratch(repo)
+      ranFromScratch(repo, true)
       assert.equal(calls('旁观'), 2)
     })
   })

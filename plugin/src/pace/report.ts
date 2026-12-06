@@ -200,8 +200,9 @@ export interface ReportInput {
   landings: Landing[]
 }
 
-/** 整组里"跑测试"自己两段的名字（full.ts 交段时用，这里认旧记录时也用）。 */
+/** 整组里"跑测试"自己各段的名字（full.ts 交段时用，这里认旧记录时也用）。先跑的测试有的时候，全部测试那一段是其余的。 */
 export const FULL_STEP = '整组的检查（full）'
+export const FIRST_STEP = '先跑的测试'
 export const TESTS_STEP = '全部测试'
 
 export interface StepStats {

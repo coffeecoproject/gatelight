@@ -71,7 +71,7 @@ const READERS = new Set([
 const GIT_READS = new Set(['status', 'log', 'diff', 'show', 'blame', 'rev-parse', 'ls-files', 'ls-tree', 'grep', 'merge-base', 'rev-list', 'describe', 'cat-file', 'shortlog'])
 /** gatelight 只做检查的子命令（会写配置的 modwall init、testpace install 这类不在里面）。 */
 const CHECKS: Record<EntryCommand, readonly string[]> = {
-  testpace: ['focused', 'files', 'full', 'status', 'report', 'verify'],
+  testpace: ['focused', 'files', 'checks', 'full', 'status', 'report', 'verify'],
   modwall: ['check', 'status', 'db check'],
   codekeep: ['check'],
   testcraft: ['checklist', 'status'],

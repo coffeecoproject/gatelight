@@ -14,18 +14,31 @@ import { VERSION } from './version.ts'
 
 /**
  * testpace full：依次跑各模块交的各段，便宜的在前，一段没过就停；都过了、跑的过程中内容没变，
- * 才留下这份内容的整组通过记录。同一份代码上一轮只在最后一段没过的，只重跑没过的部分（rerunPart）。
+ * 才留下这份内容的整组通过记录。同一份代码上一轮只在最后那个模块里没过的，只重跑没过的部分（rerunPart）。
  * sessionId 是起这次整组的 agent 会话（停止门只拦起它的会话和等着用它结果的会话）。
  */
 export async function full(ctx: Repo, sessionId: string | undefined): Promise<number> {
-  // 约定有问题，或哪个模块现在跑不了（没接入、没有要跑的）：说明原因，不跑
+  const collected = collect(ctx, false)
+  if ('problem' in collected) {
+    console.error(`没法跑整组：${collected.problem}`)
+    return EXIT.usage
+  }
+  try {
+    return await run(ctx, sessionId, collected.ignore, collected.parts)
+  } finally {
+    collected.dispose()
+  }
+}
+
+/** 各模块这一轮的部分。约定有问题，或哪个模块现在跑不了（没接入、没有要跑的）：给出原因，不跑。 */
+function collect(ctx: Repo, checksOnly: boolean): { parts: FullPart[]; ignore: string[]; dispose: () => void } | { problem: string } {
   const contract = loadContract(ctx.root)
   const parts: FullPart[] = []
   const dispose = (): void => parts.forEach(part => part.dispose?.())
   let problem = contract?.problems.length ? contract.problems.join('；') : undefined
   for (const module of modules()) {
     if (problem !== undefined) break
-    const part = module.fullPart?.(ctx)
+    const part = module.fullPart?.(ctx, checksOnly)
     if (!part) continue
     if ('problem' in part) problem = part.problem
     else parts.push(part)
@@ -33,13 +46,44 @@ export async function full(ctx: Repo, sessionId: string | undefined): Promise<nu
   if (problem === undefined && parts.length === 0) problem = '没有哪个模块有要跑的'
   if (problem !== undefined) {
     dispose()
-    console.error(`没法跑整组：${problem}`)
+    return { problem }
+  }
+  return { parts, ignore: countedIgnore(ctx.root, contract).rules, dispose }
+}
+
+/**
+ * testpace checks：只跑整组里测试以外的检查（各模块的检查、项目 full 里的检查），一段没过就停。
+ * 合并前在分支上先跑：这几段几秒到一分钟就有结论，不用等建了合并分支、跑整组时才发现。不留运行记录，不算整组通过。
+ */
+export async function checks(ctx: Repo): Promise<number> {
+  const collected = collect(ctx, true)
+  if ('problem' in collected) {
+    console.error(`没法跑检查：${collected.problem}`)
     return EXIT.usage
   }
   try {
-    return await run(ctx, sessionId, countedIgnore(ctx.root, contract).rules, parts)
+    const steps = collected.parts.flatMap(part => part.steps)
+    const env: Record<string, string> = Object.assign({}, ...collected.parts.map(part => part.env ?? {}))
+    const log = ctx.store.logPath(newRunId(Date.now()))
+    let execution: Execution | undefined
+    for (const step of steps) {
+      const excerptFrom = existsSync(log) ? statSync(log).size : 0
+      appendFileSync(log, `===== testpace ${step.header}\n`)
+      const part = await execute(step.command, step.args, ctx.root, log, undefined, env)
+      execution = execution ? { ...part, durationMs: execution.durationMs + part.durationMs } : part
+      if (part.interrupted) {
+        console.log(`检查被中断。日志：${log}`)
+        return EXIT.interrupted
+      }
+      if (part.exitCode !== 0) {
+        console.log(failureText(`检查没通过：${step.title}${step === steps.at(-1) ? '' : '，后面的没有跑'}`, log, execution, excerptFrom))
+        return EXIT.fail
+      }
+    }
+    console.log(`检查都过了：${steps.map(step => step.title).join('、')} · 用时 ${duration(execution?.durationMs ?? 0)}\n日志：${log}`)
+    return EXIT.ok
   } finally {
-    dispose()
+    collected.dispose()
   }
 }
 
@@ -174,17 +218,20 @@ async function run(ctx: Repo, sessionId: string | undefined, ignore: string[], p
 }
 
 /**
- * 同一份代码上最近一次整组只在最后一段没过（前面各段都过了，跑完核对也没问题，同一版 testpace 跑的），最后一段的模块说得清
- * 那一段里哪些没过时，这一轮只跑模块交回的重跑部分：别的段、那一段里别的，在这份代码上已经过了。
+ * 同一份代码上最近一次整组只在最后那个模块里没过（前面各模块的段都过了，跑完核对也没问题，同一版 testpace 跑的），那个模块说得清
+ * 哪些没过时，这一轮只跑模块交回的重跑部分：别的段、那一段里别的，在这份代码上已经过了。
  * 那次本身是只重跑的不再接着：重跑还没过，下一轮从头跑。
  */
 function rerunPart(runs: RunRecord[], tree: string, parts: FullPart[]): { previous: RunRecord; part: FullPart } | undefined {
   const previous = runs.filter(run => run.kind === 'full' && run.tree === tree).sort((a, b) => b.startedAt - a.startedAt)[0]
   if (!previous || previous.result !== 'fail' || previous.treeAtEnd !== tree) return undefined
   if (previous.version !== VERSION || previous.rerunOf || previous.problems?.length) return undefined
-  const names = parts.flatMap(part => part.steps.map(step => step.name))
+  const last = parts.findLast(part => part.steps.length > 0)
+  if (!last) return undefined
+  // 最后那个模块自己的段每轮可以分得不一样（比如先跑哪些测试），跑到了哪、在哪没过由它的 rerun 认
+  const earlier = parts.slice(0, parts.indexOf(last)).flatMap(part => part.steps.map(step => step.name))
   const ran = (previous.steps ?? []).map(step => step.name)
-  if (ran.length !== names.length || names.some((name, index) => ran[index] !== name)) return undefined
-  const part = parts.findLast(part => part.steps.length > 0)?.rerun?.(previous)
+  if (ran.length <= earlier.length || earlier.some((name, index) => ran[index] !== name)) return undefined
+  const part = last.rerun?.(previous)
   return part ? { previous, part } : undefined
 }

@@ -9,7 +9,7 @@ import { CONTRACT_FILE, joined } from './base/contract.ts'
 import { ENTRY_COMMANDS, type EntryState, entryDir, entryState } from './base/entry.ts'
 import { EXIT } from './base/exit.ts'
 import { duration, short, when } from './base/format.ts'
-import { full } from './base/full.ts'
+import { checks, full } from './base/full.ts'
 import { danglingNote, gateProblem } from './base/gate.ts'
 import { workTreeId } from './base/git.ts'
 import { coverageOf, defaultTips, describeCoverage, started } from './base/repo.ts'
@@ -29,8 +29,11 @@ const USAGE = `用法：
   testpace files [--repeat N] PATH[:行号]...
                                  只跑给定的测试文件（testpace.json 的 files）；文件:行号 只跑那一行的测试，比如重跑失败的测试。
                                  --repeat N 连跑 N 次、没过就停：造出时好时坏的测试的失败，或修好后连跑 3 次证明
+  testpace checks                只跑整组里测试以外的检查（接入了的 modwall check、testcraft checklist、codekeep check，和 full），一段没过就停。
+                                 合并前在分支上先跑，几秒到一分钟有结论；不留记录，不算整组通过
   testpace full                  跑整组：接入了的检查（modwall check、testcraft checklist、codekeep check）、full（测试以外的检查），再把 tests 规则找到的全部测试交给 files，
-                                 一段没过就停，按当前工作区完整内容记录结果。要跑几分钟，能放到后台的就放后台
+                                 一段没过就停，按当前工作区完整内容记录结果。上一轮没过的、这次改动相关的测试先跑，它们有没过的就停、其余的不跑。
+                                 要跑几分钟，能放到后台的就放后台
   testpace status                当前代码有没有整组通过记录、有没有正在跑的整组、最近一次结果、配置检查
   testpace report [--days N]     计时诊断，默认最近 28 天
   testpace verify [测试文件...]  核对接入守不守约定：三条命令找得到、合并门在把关、files 对不存在的文件报失败、认 文件:行号；每种测试各给一个文件
@@ -125,7 +128,7 @@ function entryLine(): string {
  * 测试在沙箱里会因为端口、网络被拒跑出假失败，记进去后 report 会当成测试不稳定。
  * gate 不在里面：它由 git 钩子调用，在这里拒绝不是检查结论，钩子会当成没检查而放行。
  */
-const OUTSIDE_SANDBOX = new Set(['focused', 'files', 'full', 'verify', 'status'])
+const OUTSIDE_SANDBOX = new Set(['focused', 'files', 'checks', 'full', 'verify', 'status'])
 
 /** 整组：底座编排，起它的 agent 会话记进记录（停止门只拦起它的会话和等着用它结果的会话）。 */
 async function runFull(): Promise<number> {
@@ -139,6 +142,10 @@ async function dispatch([command, ...rest]: string[]): Promise<number> {
       return focused(rest, USAGE)
     case 'files':
       return files(rest, USAGE)
+    case 'checks': {
+      const ctx = context()
+      return ctx ? checks(ctx) : EXIT.usage
+    }
     case 'full':
       return runFull()
     case 'status':
