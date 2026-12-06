@@ -165,7 +165,7 @@ describe('结果的可信度', () => {
     assert.equal(sh(running, 'ls').trim(), '', 'files 跑完删掉在跑的记录')
   })
 
-  test('同时起两个整组，只有一个跑', async () => {
+  test('同时起两个整组，只有一个跑', { timeout: 60_000 }, async () => {
     const repo = sampleRepo()
     const go = join(tempDir('testpace-go-'), 'go')
     setConfig(repo, `while [ ! -f '${go}' ]; do sleep 0.1; done; node scripts/full.mjs`)
@@ -173,7 +173,9 @@ describe('结果的可信度', () => {
     const start = (): Promise<number | null> =>
       new Promise(resolve => spawn(BIN, ['full'], { cwd: repo, env: ENV }).on('close', resolve))
     const both = [start(), start()]
-    await new Promise(r => setTimeout(r, 1500))
+    // 等先退出的那个再放行，不等固定时长：抢到的那个放行前一直等着，先退出的只能是被挡回的。
+    // 等固定时长时机器一忙，后起的那个还没起来，先起的已经放行跑完，它看到通过记录也正常退出
+    assert.equal(await Promise.race(both), 3)
     writeFileSync(go, '')
     assert.deepEqual((await Promise.all(both)).sort(), [0, 3])
   })
