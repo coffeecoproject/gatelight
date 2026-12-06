@@ -9,6 +9,7 @@ import { duration, short } from '../base/format.ts'
 import { gateProblem } from '../base/gate.ts'
 import { currentBranch, defaultBranch, forkPoint, landings, workTreeId } from '../base/git.ts'
 import { busyText, failureText, ignoredBy } from '../base/repo.ts'
+import { budgetNote } from './budget.ts'
 import { commandExists, COMMAND_KEYS, loadConfig } from './config.ts'
 import { askLayermap, BRANCH_CAP, DATA_CAP, fullReasons, INDIRECT_RANK, LAYERMAP_HINT, NEARBY_RANK, outsideNote, unreadDataNote } from './focused.ts'
 import { paceRuns, type Recorded, runRecorded } from './record.ts'
@@ -83,6 +84,12 @@ export async function focused(args: string[], usage: string): Promise<number> {
       return EXIT.fail
     }
     lines.push(`相关测试通过 · 用时 ${duration(related.execution.durationMs)}`, ...related.notes)
+    const budget = budgetNote(ctx.root, base, related, config.maxTestSeconds)
+    if (budget?.fail) {
+      console.log([...lines, budget.text].join('\n'))
+      return EXIT.fail
+    }
+    if (budget) lines.push(budget.text)
   }
   const outside = outsideNote(selection)
   if (outside) lines.push(outside)

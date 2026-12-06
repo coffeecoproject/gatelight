@@ -31,6 +31,20 @@ function durationsPath(store: Store): string {
   return join(store.dir, 'durations.json')
 }
 
+/** 记下的用时。还没有，或写坏了：当作空的，从头记。 */
+function readDurations(store: Store): Durations {
+  try {
+    return JSON.parse(readFileSync(durationsPath(store), 'utf8')) as Durations
+  } catch {
+    return {}
+  }
+}
+
+/** 每个测试平时跑多久（毫秒，最近几次通过的中间那个），按 testKey。 */
+export function usualMs(store: Store, kind: CommandKey): Map<string, number> {
+  return new Map(Object.entries(readDurations(store)[kind] ?? {}).map(([key, entry]) => [key, median(entry.ms)]))
+}
+
 function median(values: readonly number[]): number {
   const sorted = [...values].sort((a, b) => a - b)
   return sorted[Math.floor(sorted.length / 2)]!
@@ -46,12 +60,7 @@ export function measureSlowdown(store: Store, kind: CommandKey, results: readonl
     if (test.status === 'passed' && !test.retried && test.ms !== undefined) passed.set(testKey(test), test.ms)
   }
   if (passed.size === 0) return undefined
-  let all: Durations
-  try {
-    all = JSON.parse(readFileSync(durationsPath(store), 'utf8')) as Durations
-  } catch {
-    all = {} // 还没有，或写坏了：从头记
-  }
+  const all = readDurations(store)
   const usual = all[kind] ?? {}
   let before = 0
   let now = 0
