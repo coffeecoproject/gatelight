@@ -13,6 +13,7 @@ import { checks, full } from './base/full.ts'
 import { danglingNote, gateProblem } from './base/gate.ts'
 import { workTreeId } from './base/git.ts'
 import { coverageOf, defaultTips, describeCoverage, started } from './base/repo.ts'
+import { suiteOverBudget } from './pace/budget.ts'
 import { files, focused, report, run, verify } from './pace/commands.ts'
 import { commandExists, COMMAND_KEYS, loadConfig } from './pace/config.ts'
 import { LAYERMAP_HINT } from './pace/focused.ts'
@@ -75,6 +76,8 @@ function status(): number {
     } else {
       lines.push('最近一次整组：这个工作区还没用 testpace 跑过')
     }
+    const slow = suiteOverBudget(ctx.store, config.maxTestSeconds)
+    if (slow) lines.push(slow)
   }
 
   lines.push(...flakyStatus(flakyTests(ctx.store), paceRuns(ctx.store)))
@@ -89,6 +92,7 @@ function status(): number {
       const found = findTests(ctx.root, config.tests).length
       lines.push(`  tests: ${config.tests.join(', ')}  → 找到 ${found} 个测试文件，整组时全部交给 files${found ? '' : '  ← 一个都没找到'}`)
     }
+    lines.push(`  maxTestSeconds: ${config.maxTestSeconds}（单个测试的用时上限，秒）`)
     if (config.ignore.length) lines.push(`  ignore: ${config.ignore.join(', ')}`)
     if (config.deferredIgnore?.length) lines.push(`  ignore 里新加的 ${config.deferredIgnore.join(', ')} 合并后才生效，这次改动仍按没有它判`)
   }

@@ -1,4 +1,4 @@
-// testpace.json 里归"跑测试"的部分：三条命令（fast、files、full）和找测试文件的规则（tests）。
+// testpace.json 里归"跑测试"的部分：三条命令（fast、files、full）、找测试文件的规则（tests）和单个测试的用时上限（maxTestSeconds）。
 // 文件本身、ignore 和未知字段由底座读（base/contract.ts）；这里校验自己的字段，交给底座合到一起。
 
 import { execFileSync } from 'node:child_process'
@@ -9,7 +9,10 @@ import { PROJECT_ENV } from '../base/execute.ts'
 export const COMMAND_KEYS = ['fast', 'files', 'full'] as const
 export type CommandKey = (typeof COMMAND_KEYS)[number]
 /** testpace.json 里归这个模块的字段。 */
-export const FIELDS = [...COMMAND_KEYS, 'tests'] as const
+export const FIELDS = [...COMMAND_KEYS, 'tests', 'maxTestSeconds'] as const
+
+/** 没写 maxTestSeconds 时单个测试的用时上限（秒）。 */
+export const DEFAULT_MAX_TEST_SECONDS = 60
 
 /** 接入说明（插件里的 setup 技能）。没有 testpace.json 时指给 agent 看，Codex 这类没有技能的环境也能直接读。 */
 export const SETUP_GUIDE = fileURLToPath(new URL('../../skills/setup/SKILL.md', import.meta.url))
@@ -21,6 +24,8 @@ export interface Config {
   full?: string
   /** 找测试文件的路径规则；以 ! 开头的是排除。整组跑的就是它们找到的全部文件。 */
   tests: string[]
+  /** 单个测试的用时上限（秒）：这次新加或改过的测试超过它，focused 算没过（见 budget.ts）。 */
+  maxTestSeconds: number
   /** 现在认的 ignore 规则（见 base/contract.ts 的 effectiveIgnore）。 */
   ignore: string[]
   /** 写了但要合并后才生效的 ignore 规则（分支上新加的）。 */
@@ -36,7 +41,7 @@ export interface LoadedConfig {
 /** 读这个模块的字段：写对的读出来，写得不对的说明问题。 */
 function readFields(record: Record<string, unknown>): { fields: Omit<Config, 'ignore'>; problems: string[] } {
   const problems: string[] = []
-  const fields: Omit<Config, 'ignore'> = { tests: [] }
+  const fields: Omit<Config, 'ignore'> = { tests: [], maxTestSeconds: DEFAULT_MAX_TEST_SECONDS }
   for (const key of COMMAND_KEYS) {
     const value = record[key]
     if (value === undefined) problems.push(`缺少 "${key}" 命令`)
@@ -52,6 +57,9 @@ function readFields(record: Record<string, unknown>): { fields: Omit<Config, 'ig
   } else {
     fields.tests = tests as string[]
   }
+  const max = record.maxTestSeconds
+  if (max !== undefined && (typeof max !== 'number' || !Number.isFinite(max) || max <= 0)) problems.push('"maxTestSeconds" 应该是正数（秒）')
+  else if (max !== undefined) fields.maxTestSeconds = max
   return { fields, problems }
 }
 
