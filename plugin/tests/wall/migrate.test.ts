@@ -114,4 +114,14 @@ describe('modwall migrate、db bootstrap 的用法', () => {
       assert.match(missing.out, /执行 SQL 的命令失败（退出码 127/)
     }
   })
+
+  test('脚本长到管道一次收不下、命令没读完就退出了：照样按它的退出码说失败，不说没跑起来', () => {
+    const repo = dbRepo()
+    // 迁移文件的内容整段进脚本；比管道能先收下的（64KB）长得多，modwall 往标准输入写时命令早已退出
+    write(repo, 'src/modules/billing/migrations/20260102000000_long.sql', `${'-- 占位\n'.repeat(30_000)}CREATE TABLE notes (id int);\n`)
+    const r = modwall(repo, ['migrate', '--psql', 'modwall-no-such-psql'])
+    assert.equal(r.code, 2, r.out)
+    assert.match(r.out, /modwall migrate：执行 SQL 的命令失败（退出码 127/)
+    assert.doesNotMatch(r.out, /没跑起来/)
+  })
 })
