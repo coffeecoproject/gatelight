@@ -6,9 +6,10 @@ import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'no
 import { join } from 'node:path'
 import { before, describe, test } from 'node:test'
 import { landings } from '../src/base/git.ts'
-import { BIN, commit, ENV, type ExtraStep, fullWithSteps, gatedRepo, globalGitConfig, type Result, runs, sampleRepo, setConfig as setConfigWith, sh, tempDir, testpace as run } from './helpers.ts'
+import { BIN, commit, ENV, type ExtraStep, fullWithSteps, gatedRepo, globalGitConfig, type Result, runs, sampleRepo, setConfig as setConfigWith, sh, tempDir, testpace as run, withoutLayermap } from './helpers.ts'
 
-const testpace = (cwd: string, ...args: string[]) => run(cwd, args)
+// 没有 layermap：整组里没有按改动先跑的测试，测试一批跑完（先跑哪些测试由 full-first.test.ts 测）
+const testpace = (cwd: string, ...args: string[]) => run(cwd, args, withoutLayermap())
 const setConfig = (repo: string, full: string): void => setConfigWith(repo, { full })
 
 describe('testpace full', () => {
@@ -575,7 +576,7 @@ describe('整组里各模块交的各段', () => {
   /** 整组，最前面多几段（测试里加的）。 */
   const fullWith = (repo: string, ...steps: Array<string | ExtraStep>): Result => {
     const { program, args } = fullWithSteps(steps.map(step => (typeof step === 'string' ? { command: step } : step)))
-    const r = spawnSync(program, args, { cwd: repo, env: ENV, encoding: 'utf8' })
+    const r = spawnSync(program, args, { cwd: repo, env: withoutLayermap(), encoding: 'utf8' })
     return { code: r.status, out: r.stdout + r.stderr }
   }
 
