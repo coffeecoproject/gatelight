@@ -59,10 +59,22 @@ describe('ignore 路径规则', () => {
 })
 
 describe('配置', () => {
-  test('三条命令和 tests 齐全时没有问题，ignore 默认为空', () => {
+  test('三条命令和 tests 齐全时没有问题，ignore 默认为空，单个测试的用时上限默认 60 秒', () => {
     const { config, problems } = parseConfig({ fast: 'a', files: 'b', full: 'c', tests: ['**/*.test.ts', '!e2e/**'] })
     assert.deepEqual(problems, [])
-    assert.deepEqual(config, { fast: 'a', files: 'b', full: 'c', tests: ['**/*.test.ts', '!e2e/**'], ignore: [] })
+    assert.deepEqual(config, { fast: 'a', files: 'b', full: 'c', tests: ['**/*.test.ts', '!e2e/**'], maxTestSeconds: 60, ignore: [] })
+  })
+
+  test('maxTestSeconds 写成正数（秒）时照写的用；写成 0、负数、非数字时报问题', () => {
+    const base = { fast: 'a', files: 'b', full: 'c', tests: ['**/*.test.ts'] }
+    for (const seconds of [120, 0.5]) {
+      const { config, problems } = parseConfig({ ...base, maxTestSeconds: seconds })
+      assert.deepEqual(problems, [], String(seconds))
+      assert.equal(config?.maxTestSeconds, seconds)
+    }
+    for (const value of [0, -1, '60', null, true, [60]]) {
+      assert.deepEqual(parseConfig({ ...base, maxTestSeconds: value }).problems, ['"maxTestSeconds" 应该是正数（秒）'], JSON.stringify(value))
+    }
   })
 
   test('缺字段、拼错字段、类型不对都报出来', () => {

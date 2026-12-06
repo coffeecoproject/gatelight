@@ -70,7 +70,7 @@ describe('testpace full', () => {
     const r = testpace(repo, 'status')
     assert.equal(r.code, 0)
     assert.match(r.out, /^当前代码（[0-9a-f]{10}）：没有整组通过记录\n最近一次整组：失败（.+，是当前代码）\n  日志：/)
-    assert.match(r.out, /配置（testpace\.json）：正常\n  fast: node scripts\/check\.mjs\n  files: node scripts\/test-files\.mjs\n  full: node scripts\/full\.mjs\n  tests: tests\/\*\*\/\*\.test\.mjs  → 找到 2 个测试文件，整组时全部交给 files\n  ignore: docs\/\*\*/)
+    assert.match(r.out, /配置（testpace\.json）：正常\n  fast: node scripts\/check\.mjs\n  files: node scripts\/test-files\.mjs\n  full: node scripts\/full\.mjs\n  tests: tests\/\*\*\/\*\.test\.mjs  → 找到 2 个测试文件，整组时全部交给 files\n  maxTestSeconds: 60（单个测试的用时上限，秒）\n  ignore: docs\/\*\*/)
   })
 })
 
