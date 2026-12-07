@@ -14,7 +14,7 @@ import { testKey } from './testlist.ts'
 const KEEP = 5
 /** 能和平时比的测试少于这么多个时不算：几个测试的快慢说明不了机器忙不忙。 */
 const MIN_COMPARED = 10
-/** 这么久没再通过的测试不再留（删掉、改了名的）。 */
+/** 这么久没再通过的测试不再留：删掉、改了名的，整组跑全时就去掉了，这里去掉只在别的跑法里出现过的。 */
 const FORGET_MS = 30 * 24 * 3600 * 1000
 
 interface Usual {
@@ -53,8 +53,9 @@ function median(values: readonly number[]): number {
 /**
  * 这次通过的测试一共用了多久，是它们平时的几倍（两位小数）；能比的不够 MIN_COMPARED 个时为 undefined。
  * 比完把这次通过的用时记下（重试后才过的不记），慢的那次也记。几个工作区同时跑完时后写的盖掉先写的，少记一次不要紧。
+ * whole：这次跑了全部测试、每个文件都交回了结果，结果里没有的测试是删掉、改了名的，不再留（不然 status 还会点名它们）。
  */
-export function measureSlowdown(store: Store, kind: CommandKey, results: readonly TestResult[]): number | undefined {
+export function measureSlowdown(store: Store, kind: CommandKey, results: readonly TestResult[], whole = false): number | undefined {
   const passed = new Map<string, number>()
   for (const test of results) {
     if (test.status === 'passed' && !test.retried && test.ms !== undefined) passed.set(testKey(test), test.ms)
@@ -74,8 +75,9 @@ export function measureSlowdown(store: Store, kind: CommandKey, results: readonl
   }
   const at = Date.now()
   for (const [key, ms] of passed) usual[key] = { ms: [...(usual[key]?.ms ?? []), ms].slice(-KEEP), at }
+  const seen = new Set(results.map(testKey))
   for (const [key, entry] of Object.entries(usual)) {
-    if (at - entry.at > FORGET_MS) delete usual[key]
+    if (at - entry.at > FORGET_MS || (whole && !seen.has(key))) delete usual[key]
   }
   all[kind] = usual
   mkdirSync(store.dir, { recursive: true })

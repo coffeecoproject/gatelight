@@ -49,7 +49,7 @@ export function fullPart(repo: Repo, checksOnly?: boolean): FullPart | { problem
       const handed = failedStep === undefined || failedStep === TESTS_STEP ? tests : failedStep === FIRST_STEP ? first : []
       const silent = unreported(handed, results)
       const text = unreportedText(files, silent, reached(results).length, failedStep !== undefined)
-      const slowdown = measureSlowdown(repo.store, 'full', results)
+      const slowdown = measureSlowdown(repo.store, 'full', results, handed === tests && silent.length === 0)
       const stopped = failedStep === FIRST_STEP ? [`先跑的 ${first.length} 个文件里有没过的，其余 ${rest.length} 个没跑。修好后整组从头跑，没过的还排在最前面。`] : []
       return {
         fields: {
