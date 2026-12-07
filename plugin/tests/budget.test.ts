@@ -3,6 +3,7 @@
 
 import assert from 'node:assert/strict'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { availableParallelism } from 'node:os'
 import { join } from 'node:path'
 import { describe, test } from 'node:test'
 import { budgetNote, overBudget } from '../src/pace/budget.ts'
@@ -191,6 +192,15 @@ describe('testpace focused 拦超时的测试', () => {
     assert.equal(r.code, 0, r.out)
     assert.ok((runs(repo).at(-1)!.slowdown as number) >= 1.5, String(runs(repo).at(-1)!.slowdown))
     assert.match(r.out, /\n这次比平时慢 [\d.]+ 倍，多半是机器忙，用时不准。这些新加或改过的测试超过了用时上限 0\.3 秒，这次不算：tests\/slow\.test\.mjs:7 「新加的慢测试」（1秒）。/)
+  })
+
+  test('这次跑的时候机器负载到了 CPU 核数（每核 1）时超了的不算：focused 照常通过，说出负载是核数的几倍、这次不算', () => {
+    const repo = slowRepo()
+    appendFileSync(join(repo, 'tests', 'slow.test.mjs'), "\ntest('新加的慢测试', () => wait(600))\n")
+    const r = testpace(repo, ['focused'], { ...fakeLayermap(changedSlow).env, FAKE_LOADAVG: String(availableParallelism()) })
+    assert.equal(r.code, 0, r.out)
+    assert.equal(runs(repo).at(-1)!.load, 1)
+    assert.match(r.out, /\n这次跑的时候机器负载是 CPU 核数的 1 倍，多半是机器忙，用时不准。这些新加或改过的测试超过了用时上限 0\.3 秒，这次不算：tests\/slow\.test\.mjs:6 「新加的慢测试」（1秒）。/)
   })
 })
 

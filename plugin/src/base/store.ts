@@ -29,6 +29,8 @@ export interface RunRecord {
   treeAtEnd: string
   startedAt: number
   durationMs: number
+  /** 跑的时候机器的负载（execute.ts 的 Execution.load）。旧版本写的记录没有。 */
+  load?: number
   exitCode: number | null
   result: RunResult
   /** 起这次整组的 agent 会话；用户在终端里起的、或 agent 没给会话号的没有。 */

@@ -2,6 +2,7 @@
 // testpace 自己被中断时，把整个子进程组一起停掉；不肯退出的，过一会儿强杀（见 process-group.ts）。
 
 import { closeSync, openSync } from 'node:fs'
+import { availableParallelism, loadavg } from 'node:os'
 import { delimiter } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { COMMAND_KILL_AFTER_MS, spawnGroup } from './process-group.ts'
@@ -26,6 +27,26 @@ export interface Execution {
   /** testpace 自己被中断。 */
   interrupted: boolean
   durationMs: number
+  /**
+   * 跑的时候机器的负载：1 分钟平均负载除以 CPU 核数，跑的过程中每隔 LOAD_SAMPLE_MS 取一次的平均（两位小数）。
+   * 超过 1 是要跑的进程比核多、都在排队，比如几个整组挤在一台机器上同时跑。
+   */
+  load: number
+}
+
+const LOAD_SAMPLE_MS = 5000
+
+/** 几次取到的 1 分钟平均负载，平均下来摊到每个核上。 */
+function perCore(samples: number[]): number {
+  return Math.round((samples.reduce((sum, load) => sum + load, 0) / samples.length / availableParallelism()) * 100) / 100
+}
+
+/** 接着跑的几段算成一次：用时相加，负载按各段的用时加权平均。 */
+export function joined(before: Execution | undefined, part: Execution): Execution {
+  if (!before) return part
+  const durationMs = before.durationMs + part.durationMs
+  const load = durationMs > 0 ? Math.round(((before.load * before.durationMs + part.load * part.durationMs) / durationMs) * 100) / 100 : part.load
+  return { ...part, durationMs, load }
 }
 
 /**
@@ -44,6 +65,8 @@ export async function execute(
   const log = openSync(logPath, 'a')
   // 额外参数（测试文件路径）用 "$@" 传，不拼进命令字符串，避免路径里的特殊字符被 shell 解释。
   const script = args.length > 0 ? `${command} "$@"` : command
+  const loads = [loadavg()[0]!]
+  const sampler = setInterval(() => loads.push(loadavg()[0]!), LOAD_SAMPLE_MS)
   try {
     const { exitCode, signal, interrupted } = await spawnGroup('/bin/sh', ['-c', script, 'sh', ...args], {
       cwd,
@@ -53,8 +76,10 @@ export async function execute(
       killAfterMs: COMMAND_KILL_AFTER_MS,
       onStart,
     })
-    return { exitCode, signal, interrupted, durationMs: Date.now() - started }
+    loads.push(loadavg()[0]!)
+    return { exitCode, signal, interrupted, durationMs: Date.now() - started, load: perCore(loads) }
   } finally {
+    clearInterval(sampler)
     closeSync(log)
   }
 }

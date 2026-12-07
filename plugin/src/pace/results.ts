@@ -8,9 +8,10 @@ import { join, relative } from 'node:path'
 import { currentAgent } from '../base/agent.ts'
 import { when } from '../base/format.ts'
 import type { Repo } from '../base/repo.ts'
+import type { Store } from '../base/store.ts'
 import type { Ran } from './run/targets.ts'
 import type { PaceRun } from './record.ts'
-import { addFlaky, type FlakyTest, flakyTests, LOCATED, readRounds, removeFlaky, saveRounds, type TestId, testFile, testKey } from './testlist.ts'
+import { addFlaky, type FlakyTest, flakyLog, flakyTests, LOCATED, readRounds, removeFlaky, saveRounds, type TestId, testFile, testKey } from './testlist.ts'
 
 export const RESULTS_ENV = 'TESTPACE_RESULTS'
 
@@ -21,10 +22,23 @@ export const PROVE_RUNS = 3
 export const STOP_ROUNDS = 3
 
 /**
- * 这次跑得比平时慢这么多倍以上（PaceRun 的 slowdown），超时没过的算机器忙，不算时好时坏。
+ * 这次跑得比平时慢这么多倍以上（PaceRun 的 slowdown），算机器忙。
  * 平时整组在 0.9 到 1.3 倍之间；几个整组、页面测试挤在一台机器上同时跑时到过 1.9 倍。
  */
 export const BUSY = 1.5
+
+/**
+ * 跑的时候机器负载（RunRecord 的 load，1 分钟平均负载除以 CPU 核数）到这么多，也算机器忙：要跑的进程比核多，都在排队。
+ * 光比快慢认不全：机器连着几天都忙时，"平时"的用时也是忙的时候量的，CrocWork 几个整组挤在一起、一串测试超时那几天只比出 0.78 到 1.15 倍。
+ */
+export const BUSY_LOAD = 1
+
+/** 这次运行时机器忙：说出怎么看出来的（比平时慢几倍，或负载是核数的几倍）；不忙的没有。 */
+export function busyCause(run: Pick<PaceRun, 'slowdown' | 'load'>): string | undefined {
+  if ((run.slowdown ?? 0) >= BUSY) return `这次比平时慢 ${run.slowdown} 倍`
+  if ((run.load ?? 0) >= BUSY_LOAD) return `这次跑的时候机器负载是 CPU 核数的 ${run.load} 倍`
+  return undefined
+}
 
 /**
  * 一次运行没过这么多个测试以上，算大面积没过：多半是共同的原因（环境出了问题、前面的测试弄坏了共用的东西），不算各个测试时好时坏。
@@ -109,9 +123,9 @@ export function failedTests(results: TestResult[]): FailedTest[] {
     .map(test => ({ file: test.file, ...(test.line === undefined ? {} : { line: test.line }), name: test.name, ...(test.timedOut ? { timedOut: true as const } : {}) }))
 }
 
-/** 这个测试在这次运行里是机器忙时超时没过的：它超时没过，这次又比平时慢 BUSY 倍以上。 */
+/** 这个测试在这次运行里是机器忙（busyCause）时超时没过的。 */
 function busyTimeout(run: PaceRun, test: TestId): boolean {
-  return (run.slowdown ?? 0) >= BUSY && (run.failed ?? []).some(other => other.timedOut === true && testKey(other) === testKey(test))
+  return busyCause(run) !== undefined && (run.failed ?? []).some(other => other.timedOut === true && testKey(other) === testKey(test))
 }
 
 /** 这次运行大面积没过（MASS）。 */
@@ -216,7 +230,7 @@ export interface ResultsInput {
  * 看这次运行的结果：
  * - 时好时坏：同一份代码上以前没过、这次过了；连跑时前面过了、这次没过；框架重试后才过。记进名单，点名。
  *   "同一份代码"要两次都是跑的过程中代码没改过的（tree 和 treeAtEnd 一样）。
- * - 机器忙：超时没过、那次又比平时慢 BUSY 倍以上的，不算时好时坏，点名说等机器空了再跑。
+ * - 机器忙：超时没过、那次比平时慢 BUSY 倍以上或机器负载到了 BUSY_LOAD 的，不算时好时坏，点名说等机器空了再跑。
  * - 大面积没过：一次没过 MASS 个以上，不算这些测试时好时坏，说先找共同的原因。
  * - 名单上的测试不在了：在认出它的工作区里（或那个工作区已经删了）整个跑了它的文件、全部通过，
  *   文件里却没有这个名字（删掉或改了名），从名单上去掉。别的工作区的代码可能还没有这个测试，不算。
@@ -243,7 +257,7 @@ export function noteResults(repo: Repo, input: ResultsInput): string[] {
     )
   } else if (busy.length > 0) {
     notes.push(
-      `这次跑得比平时慢 ${record.slowdown} 倍，这些没过是超时：${describeTests(busy)}。多半是机器忙（同时在跑别的测试），不算时好时坏：等机器空了再跑，别为它们改测试、加等待；机器空了还超时，再当没过的测试查。`,
+      `${busyCause(record)}，这些没过是超时：${describeTests(busy)}。多半是机器忙（同时在跑别的测试），不算时好时坏：等机器空了再跑，别为它们改测试、加等待；机器空了还超时，再当没过的测试查。`,
     )
   }
   const listed = new Map(flakyTests(repo.store).map(test => [testKey(test), test]))
@@ -378,7 +392,7 @@ export function flakyBrief(list: FlakyTest[]): string | undefined {
 }
 
 /** testpace status 里的时好时坏名单。records 是全部运行记录（按日志找没过、过了的那两次）。 */
-export function flakyStatus(list: FlakyTest[], records: readonly PaceRun[]): string[] {
+export function flakyStatus(store: Store, list: FlakyTest[], records: readonly PaceRun[]): string[] {
   if (list.length === 0) return ['时好时坏的测试：没有']
   return [
     `时好时坏的测试（${list.length} 个；修好后照各自的证明命令连跑，都过了才去掉）：`,
@@ -389,7 +403,7 @@ export function flakyStatus(list: FlakyTest[], records: readonly PaceRun[]): str
       const how = test.how === 'retried' ? '框架重试之后才过' : `同一份代码先后一次没过、一次过了${diff ? `；${diff}` : ''}`
       return [
         `  ${describeTest(test)}：${when(test.foundAt)} ${how}`,
-        test.how === 'retried' ? `    日志：${test.passLog}` : `    没过那次的日志：${test.failLog}\n    过了那次的日志：${test.passLog}`,
+        test.how === 'retried' ? `    日志：${flakyLog(store, test, 'pass')}` : `    没过那次的日志：${flakyLog(store, test, 'fail')}\n    过了那次的日志：${flakyLog(store, test, 'pass')}`,
         `    证明修好：testpace files --repeat ${PROVE_RUNS} ${proofTarget(test, byLines(failed?.files, test.file))}`,
       ]
     }),

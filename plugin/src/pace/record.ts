@@ -77,6 +77,7 @@ export async function runRecorded(
       treeAtEnd: execution.interrupted ? tree : workTreeId(repo.root),
       startedAt,
       durationMs: execution.durationMs,
+      load: execution.load,
       exitCode: execution.exitCode,
       result: execution.exitCode === 0 && !unreached ? 'pass' : 'fail',
       ...(kind === 'files' ? { files: args } : {}),

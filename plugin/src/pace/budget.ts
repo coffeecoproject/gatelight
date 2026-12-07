@@ -1,7 +1,7 @@
 // 单个测试的用时上限（testpace.json 的 maxTestSeconds，默认 60 秒）。长测试拖慢整组、机器一忙就超时，又总是攒到整组挂了才有人管，
 // 所以 focused 查这次新加或改过的测试：超了算 focused 没过，当场改短。改过的认法：加上或改动的行（只有空白的不算）落在这个测试的范围里
 // （从它声明的那一行到同一个文件里下一个测试的前一行），框架不报行号的按整个文件；只删了行的不算。
-// 机器忙（这次比平时慢 BUSY 倍以上）时用时不准，不判。旧的长测试不拦，testpace status 里列出来。
+// 机器忙（results.ts 的 busyCause）时用时不准，不判。旧的长测试不拦，testpace status 里列出来。
 
 import { CONTRACT_FILE } from '../base/contract.ts'
 import { duration } from '../base/format.ts'
@@ -9,7 +9,7 @@ import { type Change, changesSince, diffLines } from '../base/git.ts'
 import type { Store } from '../base/store.ts'
 import { usualMs } from './durations.ts'
 import type { Recorded } from './record.ts'
-import { BUSY, describeTest, type TestResult } from './results.ts'
+import { busyCause, describeTest, type TestResult } from './results.ts'
 import { testKey } from './testlist.ts'
 
 /** status 里点名几个最慢的。 */
@@ -52,9 +52,9 @@ export function budgetNote(root: string, base: string, run: Pick<Recorded, 'reco
   const over = overBudget(root, base, run.results, maxSeconds * 1000)
   if (over.length === 0) return undefined
   const list = over.map(test => `${describeTest(test)}（${duration(test.ms!)}）`).join('、')
-  const slowdown = run.record.slowdown
-  if (slowdown !== undefined && slowdown >= BUSY) {
-    return { fail: false, text: `这次比平时慢 ${slowdown} 倍，多半是机器忙，用时不准。这些新加或改过的测试超过了用时上限 ${maxSeconds} 秒，这次不算：${list}。机器空了再跑一次 focused 量。` }
+  const busy = busyCause(run.record)
+  if (busy) {
+    return { fail: false, text: `${busy}，多半是机器忙，用时不准。这些新加或改过的测试超过了用时上限 ${maxSeconds} 秒，这次不算：${list}。机器空了再跑一次 focused 量。` }
   }
   return {
     fail: true,
