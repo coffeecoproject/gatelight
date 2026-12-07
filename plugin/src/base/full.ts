@@ -24,15 +24,28 @@ export async function full(ctx: Repo, sessionId: string | undefined): Promise<nu
     console.error(`没法跑整组：${collected.problem}`)
     return EXIT.usage
   }
+  let dispose = collected.dispose
+  const recollect = (): Collected | { problem: string } => {
+    dispose()
+    const again = collect(ctx, false)
+    dispose = 'problem' in again ? () => {} : again.dispose
+    return again
+  }
   try {
-    return await run(ctx, sessionId, collected.ignore, collected.parts)
+    return await run(ctx, sessionId, collected, recollect)
   } finally {
-    collected.dispose()
+    dispose()
   }
 }
 
+interface Collected {
+  parts: FullPart[]
+  ignore: string[]
+  dispose: () => void
+}
+
 /** 各模块这一轮的部分。约定有问题，或哪个模块现在跑不了（没接入、没有要跑的）：给出原因，不跑。 */
-function collect(ctx: Repo, checksOnly: boolean): { parts: FullPart[]; ignore: string[]; dispose: () => void } | { problem: string } {
+function collect(ctx: Repo, checksOnly: boolean): Collected | { problem: string } {
   const contract = loadContract(ctx.root)
   const parts: FullPart[] = []
   const dispose = (): void => parts.forEach(part => part.dispose?.())
@@ -88,10 +101,14 @@ export async function checks(ctx: Repo): Promise<number> {
   }
 }
 
-async function run(ctx: Repo, sessionId: string | undefined, ignore: string[], parts: FullPart[]): Promise<number> {
+/**
+ * collected 是按现在的代码收的各模块的部分；排队时代码改了，轮到时用 recollect 按改后的代码重收（不然跑的是改前找到的测试、
+ * 改前的命令，通过记录却记在改后的代码上）。
+ */
+async function run(ctx: Repo, sessionId: string | undefined, collected: Collected, recollect: () => Collected | { problem: string }): Promise<number> {
   const tree = workTreeId(ctx.root)
   const runs = ctx.store.readRuns()
-  const coverage = coverageOf(ctx, ignore, tree, runs)
+  const coverage = coverageOf(ctx, collected.ignore, tree, runs)
   if (coverage.kind !== 'none') {
     console.log(`这份代码${describeCoverage(coverage)}，不重跑。`)
     return EXIT.ok
@@ -127,20 +144,29 @@ async function run(ctx: Repo, sessionId: string | undefined, ignore: string[], p
     return released
   }
   try {
-    if (turn) return await runTurn(ctx, marker, runs, parts, release)
+    if (turn) return await runTurn(ctx, marker, runs, collected.parts, release)
     const waited = await waitForTurn(ctx, { ...marker, queued: true })
     // 排队的时候代码可能又改了，别的工作区也可能跑过了同一份代码：轮到了再算一遍
-    const now = workTreeId(ctx.root)
-    const latest = ctx.store.readRuns()
     const queue = `排了 ${duration(waited.ms)}，`
-    const after = coverageOf(ctx, ignore, now, latest)
+    const now = workTreeId(ctx.root)
+    let current = collected
+    if (now !== tree) {
+      const again = recollect()
+      if ('problem' in again) {
+        console.error(`${queue}轮到时代码改过，没法跑整组：${again.problem}`)
+        return EXIT.usage
+      }
+      current = again
+    }
+    const latest = ctx.store.readRuns()
+    const after = coverageOf(ctx, current.ignore, now, latest)
     if (after.kind !== 'none') {
       console.log(`${queue}轮到时这份代码${describeCoverage(after)}，不重跑。`)
       return EXIT.ok
     }
     console.log(`${queue}轮到了，开始跑。`)
     if (now !== tree) ctx.store.update(ctx.root, id, { tree: now })
-    return await runTurn(ctx, { ...marker, tree: now, startedAt: waited.startedAt }, latest, parts, release)
+    return await runTurn(ctx, { ...marker, tree: now, startedAt: waited.startedAt }, latest, current.parts, release)
   } finally {
     if (!released) release()
   }

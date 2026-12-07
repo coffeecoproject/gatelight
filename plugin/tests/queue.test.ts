@@ -180,6 +180,27 @@ describe('同一个仓库一次只跑一个整组', () => {
     }
   })
 
+  test('排队时代码改了：轮到时按改后的代码找测试，排队时加的测试也跑到，没过就不留通过记录', { timeout: 60_000 }, async () => {
+    const w = workspaces(['a', 'b'])
+    try {
+      const a = w.full('a')
+      await until('a 的整组开始', () => w.order().includes('start a'))
+      const b = w.full('b')
+      await until('b 排队', () => b.out().includes(QUEUED))
+      // 排队时在 b 加一个没过的测试并提交
+      writeFileSync(join(w.dirs.b, 'tests', 'added.test.mjs'), "import assert from 'node:assert/strict'\nimport { test } from 'node:test'\n\ntest('added while queued', () => {\n  assert.equal(1, 2)\n})\n")
+      commit(w.dirs.b, 'added')
+
+      w.go('a', 'b')
+      assert.equal(await a.done, 0, a.out())
+      assert.equal(await b.done, 1, b.out())
+      assert.match(b.out(), /^整组失败：全部测试（3 个文件）没通过/m)
+      assert.deepEqual(passedIn(w.repo), [w.roots.a], 'b 改后的代码没有通过记录')
+    } finally {
+      await w.cleanup()
+    }
+  })
+
   test('前面整组的 testpace 被强杀、测试进程组还在跑：排着的继续等，进程组结束后才开始', { timeout: 60_000 }, async () => {
     const w = workspaces(['a', 'b'])
     try {
