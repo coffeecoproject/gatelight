@@ -2,13 +2,13 @@
 // 认"改过"的规则在真实的 git 仓库上直接调 overBudget、budgetNote 测；focused、status 在示例项目的副本上跑真实的命令。
 
 import assert from 'node:assert/strict'
-import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, test } from 'node:test'
 import { budgetNote, overBudget } from '../src/pace/budget.ts'
 import type { LayermapCheck } from '../src/pace/focused.ts'
 import type { TestResult } from '../src/pace/results.ts'
-import { commit, fakeLayermap, runs, sampleRepo, setConfig, sh, tempDir, testpace } from './helpers.ts'
+import { commit, fakeLayermap, runs, sampleRepo, setConfig, sh, tempDir, testpace, withoutLayermap } from './helpers.ts'
 
 /** 三个测试，分别在第 3、7、11 行声明。 */
 const THREE = ["import { test } from 'node:test'", '', "test('一', () => {", '  one()', '})', '', "test('二', () => {", '  two()', '})', '', "test('三', () => {", '  three()', '})', ''].join('\n')
@@ -249,5 +249,112 @@ describe('testpace status 说用时上限', () => {
     const out = testpace(repo, ['status']).out
     assert.match(out, /^整组里平时超过用时上限 0\.3 秒的测试有 1 个，最慢的：tests\/slow\.test\.mjs 「留下的慢测试」/m)
     assert.doesNotMatch(out, /删掉的慢测试/)
+  })
+})
+
+describe('整组跑全了才去掉用时记录里这次没出现的测试', () => {
+  // 预先写进记录的"之前记过的慢测试"，整组本身真跑：这样不用每个慢测试都真等那么久
+  const GONE = 'tests/gone.test.mjs\0删掉的慢测试'
+  const durationsFile = (repo: string): string => join(repo, '.git', 'testpace', 'durations.json')
+  const readDurations = (repo: string): Record<string, Record<string, { ms: number[]; at: number }>> =>
+    existsSync(durationsFile(repo)) ? JSON.parse(readFileSync(durationsFile(repo), 'utf8')) : {}
+  /** 往 kind 一类的用时记录里加几条（按 testKey，最近一次通过是现在），已经记了的留着。 */
+  const remember = (repo: string, kind: 'full' | 'files', entries: Record<string, number[]>): void => {
+    const all = readDurations(repo)
+    all[kind] = { ...all[kind], ...Object.fromEntries(Object.entries(entries).map(([key, ms]) => [key, { ms, at: Date.now() }])) }
+    mkdirSync(join(repo, '.git', 'testpace'), { recursive: true })
+    writeFileSync(durationsFile(repo), JSON.stringify(all))
+  }
+  /** status 那一行：超过 60 秒上限的有几个、点名的最慢几个（按顺序）。 */
+  const slowLine = (repo: string): { count: number; named: string[] } | undefined => {
+    const out = testpace(repo, ['status'], withoutLayermap()).out
+    const line = /^整组里平时超过用时上限 60 秒的测试有 (\d+) 个，最慢的：(.*?)。新加或改过的/m.exec(out)
+    return line ? { count: Number(line[1]), named: line[2]!.split('、') } : undefined
+  }
+  const stepNames = (repo: string): unknown[] => (runs(repo).at(-1)!.steps as Array<{ name: string }>).map(step => step.name)
+  /** 示例项目接上 testpace run node-test，加上 tests 下的几个文件，都在默认分支上提交（项目本来就这样配）。 */
+  const fullRepo = (files: Record<string, string> = {}): string => {
+    const repo = sampleRepo()
+    setConfig(repo, { files: 'testpace run node-test' })
+    for (const [name, text] of Object.entries(files)) writeFileSync(join(repo, 'tests', name), text)
+    commit(repo, '用 testpace run 跑测试')
+    return repo
+  }
+  /** 环境变量 MAKE_FAIL 有值时没过的测试，代码不变就能让整组过或不过。 */
+  const SWITCH = { 'switch.test.mjs': "import { test } from 'node:test'\nimport assert from 'node:assert/strict'\n\ntest('看开关的测试', () => assert.ok(!process.env.MAKE_FAIL, '开关打开了'))\n" }
+  // 没有 layermap：先跑的测试只有上一轮没过的，结果不随本机装没装 layermap 变
+  const env = (fail = false): NodeJS.ProcessEnv => ({ ...withoutLayermap(), ...(fail ? { MAKE_FAIL: '1' } : {}) })
+
+  test('停在全部测试那一段的整组也算跑全：结果里出现了的慢测试照样留着，没过的、test.skip 跳过的、{ skip: true } 跳过的、照常通过的都还在 status 上，没出现的去掉', () => {
+    const repo = fullRepo({
+      'kept.test.mjs': [
+        "import { test } from 'node:test'",
+        '',
+        "test('没过的慢测试', () => { throw new Error('没过') })",
+        "test.skip('跳过的慢测试', () => {})",
+        "test('选项跳过的慢测试', { skip: true }, () => {})",
+        "test('照常通过的慢测试', () => {})",
+        '',
+      ].join('\n'),
+    })
+    remember(repo, 'full', {
+      [GONE]: [120_000],
+      'tests/kept.test.mjs\0没过的慢测试': [90_000],
+      'tests/kept.test.mjs\0跳过的慢测试': [80_000],
+      'tests/kept.test.mjs\0选项跳过的慢测试': [70_000],
+      'tests/kept.test.mjs\0照常通过的慢测试': [65_000, 65_000],
+    })
+    assert.equal(slowLine(repo)?.count, 5)
+    const r = testpace(repo, ['full'], env())
+    assert.equal(r.code, 1, r.out)
+    assert.deepEqual(stepNames(repo), ['整组的检查（full）', '全部测试'])
+    assert.deepEqual(slowLine(repo), {
+      count: 4,
+      named: ['tests/kept.test.mjs 「没过的慢测试」（1分30秒）', 'tests/kept.test.mjs 「跳过的慢测试」（1分20秒）', 'tests/kept.test.mjs 「选项跳过的慢测试」（1分10秒）'],
+    })
+  })
+
+  test('整组停在先跑的测试那一段（其余文件没跑）：记录里没出现的慢测试不去掉，status 照样点名', () => {
+    const repo = fullRepo(SWITCH)
+    assert.equal(testpace(repo, ['full'], env(true)).code, 1, '上一轮没过，这一轮它的文件先跑')
+    // 改一处代码：同一份代码上会只重跑没过的，改了才从头跑、先跑它
+    writeFileSync(join(repo, 'src', 'extra.mjs'), 'export const x = 1\n')
+    remember(repo, 'full', { [GONE]: [120_000] })
+    const r = testpace(repo, ['full'], env(true))
+    assert.equal(r.code, 1, r.out)
+    assert.deepEqual(stepNames(repo), ['整组的检查（full）', '先跑的测试'])
+    assert.deepEqual(slowLine(repo), { count: 1, named: ['tests/gone.test.mjs 「删掉的慢测试」（2分00秒）'] })
+  })
+
+  test('只重跑上一轮没过的测试那一轮：记录里没出现的慢测试不去掉，status 照样点名', () => {
+    const repo = fullRepo(SWITCH)
+    assert.equal(testpace(repo, ['full'], env(true)).code, 1)
+    remember(repo, 'full', { [GONE]: [120_000] })
+    const r = testpace(repo, ['full'], env())
+    assert.equal(r.code, 0, r.out)
+    assert.ok(runs(repo).at(-1)!.rerunOf, '只重跑')
+    assert.deepEqual(slowLine(repo), { count: 1, named: ['tests/gone.test.mjs 「删掉的慢测试」（2分00秒）'] })
+  })
+
+  test('有文件一条结果都没交回的整组：记录里没出现的慢测试不去掉，status 照样点名', () => {
+    // 一个测试都没有的文件交不回结果
+    const repo = fullRepo({ 'empty.test.mjs': "import 'node:test'\n" })
+    remember(repo, 'full', { [GONE]: [120_000] })
+    const r = testpace(repo, ['full'], env())
+    assert.equal(r.code, 1, r.out)
+    assert.deepEqual(stepNames(repo), ['整组的检查（full）', '全部测试'])
+    assert.deepEqual(runs(repo).at(-1)!.notRun, ['tests/empty.test.mjs'])
+    assert.deepEqual(slowLine(repo), { count: 1, named: ['tests/gone.test.mjs 「删掉的慢测试」（2分00秒）'] })
+  })
+
+  test('整组跑全只去掉整组（full）一类的记录：files、focused 记的用时不动', () => {
+    const repo = fullRepo()
+    remember(repo, 'full', { [GONE]: [120_000] })
+    remember(repo, 'files', { [GONE]: [120_000] })
+    const r = testpace(repo, ['full'], env())
+    assert.equal(r.code, 0, r.out)
+    const after = readDurations(repo)
+    assert.equal(after.full?.[GONE], undefined, '这一轮是跑全了的整组')
+    assert.deepEqual(after.files?.[GONE]?.ms, [120_000])
   })
 })
