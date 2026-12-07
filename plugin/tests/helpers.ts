@@ -6,6 +6,7 @@ import { chmodSync, cpSync, existsSync, mkdtempSync, readFileSync, rmSync, write
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { after } from 'node:test'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 // 先装配：把检查模块登记给底座（测试里直接调 hook 的判断、读约定时要用）
 import '../src/modules.ts'
@@ -163,6 +164,18 @@ export function reported(cwd: string, args: string[], env: NodeJS.ProcessEnv = E
       })
     : []
   return { code: r.status, out: r.stdout + r.stderr, results: results.sort() }
+}
+
+/**
+ * 等子进程把进程号写全了再读（几个的用空格隔开）。只等文件出现不够：文件刚建好、内容还没写进去时读到的是空的，
+ * Number('') 是 0，之后给 0 发信号就是发给测试自己所在的整个进程组，同一批跑的测试连同 node --test 一起被杀掉。
+ */
+export async function writtenPids(file: string, count: number): Promise<number[]> {
+  for (;;) {
+    const pids = existsSync(file) ? readFileSync(file, 'utf8').trim().split(/\s+/).map(Number) : []
+    if (pids.length === count && pids.every(pid => Number.isInteger(pid) && pid > 0)) return pids
+    await sleep(20)
+  }
 }
 
 /** 测试结束时删掉的临时目录。 */
