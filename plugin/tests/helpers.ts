@@ -53,6 +53,9 @@ const DROPPED = new Set([
   ...Object.values(AGENTS).flatMap(agent => [...agent.markers, agent.session, ...(agent.sandbox ? [agent.sandbox] : [])]),
 ])
 export const ENV: NodeJS.ProcessEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !DROPPED.has(key)))
+// 测试起的命令看到的机器负载固定（fake-load.mjs，FAKE_LOADAVG 给值，不给是 0）：机器忙时超时不算时好时坏、
+// focused 不按用时上限拦，跑测试的这台机器忙不忙不能改变测试的结果
+ENV.NODE_OPTIONS = [ENV.NODE_OPTIONS, `--import=${new URL('./fake-load.mjs', import.meta.url).href}`].filter(Boolean).join(' ')
 // 测试进程里直接调的 hook 判断也不写真实的会话记录：插件数据目录（Claude Code、Codex 的 CLAUDE_PLUGIN_DATA，Antigravity 的 PLUGIN_DATA）
 // 从本进程的环境里也去掉，要的测试自己给临时目录。
 delete process.env.CLAUDE_PLUGIN_DATA

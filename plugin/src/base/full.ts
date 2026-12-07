@@ -3,7 +3,7 @@
 
 import { appendFileSync, existsSync, statSync } from 'node:fs'
 import { countedIgnore, loadContract } from './contract.ts'
-import { type Execution, execute } from './execute.ts'
+import { type Execution, execute, joined } from './execute.ts'
 import { EXIT } from './exit.ts'
 import { duration, short } from './format.ts'
 import { changedPaths, currentBranch, headCommit, workTreeId } from './git.ts'
@@ -70,7 +70,7 @@ export async function checks(ctx: Repo): Promise<number> {
       const excerptFrom = existsSync(log) ? statSync(log).size : 0
       appendFileSync(log, `===== testpace ${step.header}\n`)
       const part = await execute(step.command, step.args, ctx.root, log, undefined, env)
-      execution = execution ? { ...part, durationMs: execution.durationMs + part.durationMs } : part
+      execution = joined(execution, part)
       if (part.interrupted) {
         console.log(`检查被中断。日志：${log}`)
         return EXIT.interrupted
@@ -137,7 +137,7 @@ async function run(ctx: Repo, sessionId: string | undefined, ignore: string[], p
       excerptFrom = sizeOf(log)
       appendFileSync(log, `===== testpace ${step.header}\n`)
       const part = await execute(step.command, step.args, ctx.root, log, onStart, partsEnv)
-      execution = execution ? { ...part, durationMs: execution.durationMs + part.durationMs } : part
+      execution = joined(execution, part)
       if (!part.interrupted) timings.push({ kind: step.kind, name: step.name, durationMs: part.durationMs })
       if (part.interrupted || part.exitCode !== 0) {
         failed = step
@@ -173,6 +173,7 @@ async function run(ctx: Repo, sessionId: string | undefined, ignore: string[], p
     treeAtEnd,
     startedAt,
     durationMs: execution.durationMs,
+    load: execution.load,
     exitCode: execution.exitCode,
     result,
     ...session,

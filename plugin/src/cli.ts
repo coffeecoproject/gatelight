@@ -80,7 +80,7 @@ function status(): number {
     if (slow) lines.push(slow)
   }
 
-  lines.push(...flakyStatus(flakyTests(ctx.store), paceRuns(ctx.store)))
+  lines.push(...flakyStatus(ctx.store, flakyTests(ctx.store), paceRuns(ctx.store)))
   lines.push(`配置（${CONTRACT_FILE}）：${problems.length ? problems.join('；') : '正常'}`)
   if (config) {
     for (const key of COMMAND_KEYS) {

@@ -2,7 +2,7 @@
 // 存在底座的记录目录里（.git/testpace/ 下的 flaky/、rounds/），读写都在这里，底座不认识这两份名单。
 
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, linkSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { type Store, worktreeKey, writeWhole } from '../base/store.ts'
 
@@ -67,13 +67,36 @@ export function flakyTests(store: Store): FlakyTest[] {
   return list.sort((a, b) => a.foundAt - b.foundAt)
 }
 
+/** 名单上一个测试留着的日志（没过、过了那两次）：放在它那份记录旁边。 */
+function keptLog(store: Store, test: Pick<TestId, 'file' | 'name'>, which: 'fail' | 'pass'): string {
+  return flakyPath(store, test).replace(/\.json$/, `.${which}.log`)
+}
+
+/**
+ * 记进名单，没过、过了那两次的日志在记录旁边各留一份（硬链接，不另占地方）：日志目录只留最近几百份
+ * （base/store.ts 的 KEEP_LOGS），修好之前要一直看得到为什么没过。记录里的 failLog、passLog 照旧是那两次运行的日志，按它找运行记录。
+ */
 export function addFlaky(store: Store, test: FlakyTest): void {
   mkdirSync(flakyDir(store), { recursive: true })
+  for (const [which, log] of [['fail', test.failLog], ['pass', test.passLog]] as const) {
+    // 没过那次可能早已被清掉：同一份代码隔了几百次运行才又跑过
+    if (!existsSync(log)) continue
+    const kept = keptLog(store, test, which)
+    rmSync(kept, { force: true })
+    linkSync(log, kept)
+  }
   writeWhole(flakyPath(store, test), JSON.stringify(test))
+}
+
+/** 给人看的日志：留下的那份；没留（这一版之前记进名单的、记的时候已经被清掉的）就是原来的位置。 */
+export function flakyLog(store: Store, test: FlakyTest, which: 'fail' | 'pass'): string {
+  const kept = keptLog(store, test, which)
+  return existsSync(kept) ? kept : which === 'fail' ? test.failLog : test.passLog
 }
 
 export function removeFlaky(store: Store, test: Pick<TestId, 'file' | 'name'>): void {
   rmSync(flakyPath(store, test), { force: true })
+  for (const which of ['fail', 'pass'] as const) rmSync(keptLog(store, test, which), { force: true })
 }
 
 /** 这个工作区里连着没过的测试，按 testKey。同一个工作区一次只跑一轮，读写不会撞上。 */

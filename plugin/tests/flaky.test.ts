@@ -3,10 +3,12 @@
 
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { availableParallelism } from 'node:os'
 import { join } from 'node:path'
 import { describe, test } from 'node:test'
 import { handle } from '../src/base/hook.ts'
+import { KEEP_LOGS } from '../src/base/store.ts'
 import { MASS } from '../src/pace/results.ts'
 import { commit, ENV, runs, sampleRepo, setConfig, tempDir, testpace } from './helpers.ts'
 
@@ -273,6 +275,22 @@ describe('时好时坏的测试', () => {
   })
 })
 
+describe('时好时坏名单上的日志', () => {
+  test('从名单上去掉之前，没过、过了那两次的日志一直留着：日志目录只留最近 KEEP_LOGS 份，那两份被清掉了名单上的也还在', () => {
+    const { repo, env } = flipRepo('0')
+    listFlip(repo, env)
+    const [failed, passed] = runs(repo).map(run => run.log as string)
+    // 日志目录塞满比那两份新的日志：下一次跑 testpace 时，那两份最早，被清掉
+    const logs = join(repo, '.git', 'testpace', 'logs')
+    for (let i = 0; i < KEEP_LOGS; i += 1) writeFileSync(join(logs, `99990101T${String(i).padStart(6, '0')}Z-0-fill.log`), '')
+    testpace(repo, ['files', 'tests/flip.test.mjs'], env)
+    assert.equal(existsSync(failed!) || existsSync(passed!), false, '日志目录里的那两份清掉了')
+    const status = listed(repo, env)
+    assert.match(readFileSync(/没过那次的日志：(.+)\n/.exec(status)![1]!, 'utf8'), /第 0 次没过/)
+    assert.match(readFileSync(/过了那次的日志：(.+)\n/.exec(status)![1]!, 'utf8'), /✔ 时过时不过/)
+  })
+})
+
 describe('机器忙时超时', () => {
   /**
    * 十个测试各等 BUSY_DELAY 毫秒，用来比这次比平时慢几倍（靠等待而不是算，跑测试的机器忙不忙都比得准）；
@@ -308,7 +326,7 @@ test('看运气', () => { if (process.env.BUSY_FAIL) throw new Error('没过') }
       { file: 'tests/busy.test.mjs', line: 5, name: '赶时间', timedOut: true },
       { file: 'tests/busy.test.mjs', line: 6, name: '看运气' },
     ])
-    assert.match(slow.out, /这次跑得比平时慢 [\d.]+ 倍，这些没过是超时：tests\/busy\.test\.mjs:5 「赶时间」。多半是机器忙（同时在跑别的测试），不算时好时坏：等机器空了再跑/)
+    assert.match(slow.out, /这次比平时慢 [\d.]+ 倍，这些没过是超时：tests\/busy\.test\.mjs:5 「赶时间」。多半是机器忙（同时在跑别的测试），不算时好时坏：等机器空了再跑/)
     assert.doesNotMatch(slow.out, /看运气」。多半是机器忙/)
 
     const quiet = testpace(repo, ['files', 'tests/busy.test.mjs'], env)
@@ -331,6 +349,20 @@ test('看运气', () => { if (process.env.BUSY_FAIL) throw new Error('没过') }
     const again = testpace(repo, ['files', 'tests/busy.test.mjs'], env)
     assert.equal(again.code, 0, again.out)
     assert.match(again.out, /时好时坏：tests\/busy\.test\.mjs:5 「赶时间」 这次过了/)
+  })
+
+  test('超时没过的那次不比平时慢，可机器负载到了 CPU 核数以上（平时也是在机器忙的时候量的）：也算机器忙，之后过了不算时好时坏', () => {
+    const { repo, env } = busyRepo()
+    const timeout = testpace(repo, ['files', 'tests/busy.test.mjs'], { ...env, BUSY_TIMEOUT: '5', FAKE_LOADAVG: String(2 * availableParallelism()) })
+    assert.equal(timeout.code, 1, timeout.out)
+    const record = runs(repo).at(-1)!
+    assert.ok((record.slowdown as number) < 1.5, `slowdown ${record.slowdown}`)
+    assert.equal(record.load, 2)
+    assert.match(timeout.out, /这次跑的时候机器负载是 CPU 核数的 2 倍，这些没过是超时：tests\/busy\.test\.mjs:5 「赶时间」。多半是机器忙/)
+    const again = testpace(repo, ['files', 'tests/busy.test.mjs'], env)
+    assert.equal(again.code, 0, again.out)
+    assert.doesNotMatch(again.out, /^时好时坏：/m)
+    assert.doesNotMatch(listed(repo, env), /赶时间/)
   })
 })
 
