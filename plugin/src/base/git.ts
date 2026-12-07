@@ -387,6 +387,16 @@ export function refTip(root: string, ref: string): { commit: string; tree: strin
   return { commit, tree }
 }
 
+/** 这个分支检出在哪个工作区（git worktree list）；哪里都没检出返回 undefined。 */
+export function checkedOutAt(root: string, branch: string): string | undefined {
+  let path: string | undefined
+  for (const line of (gitOr(root, ['worktree', 'list', '--porcelain']) ?? '').split('\n')) {
+    if (line.startsWith('worktree ')) path = line.slice('worktree '.length)
+    else if (line === `branch refs/heads/${branch}`) return path
+  }
+  return undefined
+}
+
 /** 名字以 prefix 开头的引用（比如 refs/heads/merge/），完整的引用名。 */
 export function refsUnder(root: string, prefix: string): string[] {
   return (gitOr(root, ['for-each-ref', '--format=%(refname)', prefix]) ?? '').split('\n').filter(Boolean)

@@ -736,6 +736,29 @@ describe('停止门', () => {
     assert.equal(stop(repo, 'w'), undefined)
   })
 
+  test('这个会话登记的批量合并（testpace land）在等结果：收尾拦一次，说要等 testpace land 的结果；放到 Claude Code 后台、后台命令还在时不拦；别的会话不管', () => {
+    const repo = sampleRepo()
+    sh(repo, 'git checkout -qb feat')
+    const root = sh(repo, 'git rev-parse --show-toplevel').trim()
+    const store = new Store(join(repo, '.git'))
+    handle({ hook_event_name: 'SessionStart', session_id: 'land-s', cwd: repo }, Date.now(), 'claude')
+    handle({ hook_event_name: 'SessionStart', session_id: 'land-s2', cwd: repo }, Date.now(), 'claude')
+    // 和 testpace land 登记的一样（测试进程自己当作等着的那个进程）
+    const marker = { id: 'land1', kind: 'land', pid: process.pid, worktree: root, tree: 't', startedAt: Date.now(), session: 'land-s', branch: 'feat', commit: 'c0ffee', log: '/dev/null' }
+    assert.equal(store.claim(marker), undefined)
+    try {
+      assert.match(stop(repo, 'land-s')?.reason ?? '', /^这个工作区的分支 feat 登记了批量合并，还在等结果（登记于 .+，已等 \d+秒）。结论要等 testpace land 的结果/)
+      assert.equal(stop(repo, 'land-s'), undefined, '只拦一次')
+      assert.equal(stop(repo, 'land-s2'), undefined, '别的会话登记的不管')
+
+      ranFull(repo, 'land-s', 'testpace land', { run_in_background: true })
+      assert.equal(stopWithTasks(repo, 'land-s', ['shell']), undefined, '结束时 Claude Code 会叫醒会话')
+      assert.match(stopWithTasks(repo, 'land-s', [])?.reason ?? '', /^这个工作区的分支 feat 登记了批量合并，还在等结果/, '后台命令已经不在了')
+    } finally {
+      store.release(root, 'land1')
+    }
+  })
+
   test('别的会话、或不在 Claude Code 里起的整组不管', () => {
     const repo = sampleRepo()
     handle({ hook_event_name: 'SessionStart', session_id: 'd', cwd: repo }, Date.now(), 'claude')
@@ -1029,6 +1052,22 @@ describe('停止门：提交了还没合', () => {
     touch(repo, 'docs/more.md', '说明\n')
     focused(repo)
     assert.deepEqual(told(stop(repo, 'w1')), nudge(facts('feat', 1, firstDay(repo), 1, '改价格')))
+  })
+
+  test('这个工作区登记着批量合并（testpace land）、在等结果：不提醒该合了；登记没了照常提醒', () => {
+    const repo = onBranch('land-u')
+    commitChange(repo, 'land-u', '改价格')
+    focused(repo)
+    const root = sh(repo, 'git rev-parse --show-toplevel').trim()
+    const store = new Store(join(repo, '.git'))
+    const marker = { id: 'land1', kind: 'land', pid: process.pid, worktree: root, tree: 't', startedAt: Date.now(), branch: 'feat', commit: 'c0ffee', log: '/dev/null' }
+    assert.equal(store.claim(marker), undefined)
+    try {
+      assert.deepEqual(quiet(stop(repo, 'land-u')), [undefined, undefined])
+    } finally {
+      store.release(root, 'land1')
+    }
+    assert.deepEqual(told(stop(repo, 'land-u')), nudge(facts('feat', 1, firstDay(repo), 1, '改价格')))
   })
 
   test('会话起点以来 HEAD 没动不提醒：分支上的提交时间晚于会话开始也一样', () => {

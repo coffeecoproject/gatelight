@@ -317,9 +317,9 @@ export function judge(event: HookEvent, now: number, agent: AgentKind): HookVerd
 
   if (event.kind === 'ran') {
     // 在前台跑完 testpace full，agent 已经看到了结果（失败的也是）；放到后台的要等它看 testpace status。
-    // 记下最近这次是不是放到了后台：停止门要知道整组结束时会话会不会被叫醒（stop.ts）
+    // 记下最近这次是不是放到了后台：停止门要知道整组（或批量合并的 testpace land）结束时会话会不会被叫醒（stop.ts）
     for (const call of invocations(event.command, cwd)) {
-      if (basename(call.argv[0] ?? '') !== 'testpace' || call.argv[1] !== 'full') continue
+      if (basename(call.argv[0] ?? '') !== 'testpace' || (call.argv[1] !== 'full' && call.argv[1] !== 'land')) continue
       const repo = openRepo(call.cwd)
       if (!repo) continue
       const state = repo.store.session(sessionId, now, () => defaultTips(repo))

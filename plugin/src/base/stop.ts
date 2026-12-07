@@ -1,4 +1,4 @@
-// 停止门：agent 要结束这一轮时，这个会话起的整组还在跑、或跑完还没看结果，就拦一次。
+// 停止门：agent 要结束这一轮时，这个会话起的整组还在跑、或跑完还没看结果，就拦一次；登记的批量合并（testpace land）还在等结果的也一样。
 // 各模块在这个会话里还没处理完的事（module.ts 的 unfinished，比如改了代码还没跑过 testpace focused、提交了却还有没合进默认分支的提交），
 // 每件也拦一次，要紧的同时直接给用户看一行；
 // 只问会话干活的工作区（所在目录的、用改文件的工具改过的），只在命令里 cd 进去看过的别人的工作区不问；
@@ -49,7 +49,11 @@ export function stopCheck(input: StopInput): StopResult {
     record.kind === 'full' &&
     record.worktree === repo.root &&
     (record.session === input.sessionId || record.waiting?.includes(input.sessionId) === true)
-  const running = repo.store.running().find(marker => ours({ ...marker, waiting: repo.store.waiting(marker) }))
+  const running = repo.store
+    .running()
+    .find(marker =>
+      marker.kind === 'land' ? marker.worktree === repo.root && marker.session === input.sessionId : ours({ ...marker, waiting: repo.store.waiting(marker) }),
+    )
   const last = repo.store
     .readRuns()
     .filter(ours)
@@ -59,10 +63,15 @@ export function stopCheck(input: StopInput): StopResult {
   const wakes = running?.session === input.sessionId && input.shells === true && session.background?.[repo.root] === true
   if (running && !wakes && !blocked.includes(`running:${running.id}`)) {
     blocked.push(`running:${running.id}`)
-    const state = running.queued
-      ? `在排队，等同一个仓库里别的整组跑完再跑（开始排队于 ${when(running.startedAt)}，已排 ${duration(input.now - running.startedAt)}）`
-      : `还在跑（开始于 ${when(running.startedAt)}，已 ${duration(input.now - running.startedAt)}）`
-    result.block = `${place}的整组${state}。结论要等整组结果：等它结束后跑 testpace status 看结果，再收尾。`
+    const waited = duration(input.now - running.startedAt)
+    if (running.kind === 'land') {
+      result.block = `${place}的分支 ${running.branch} 登记了批量合并，还在等结果（登记于 ${when(running.startedAt)}，已等 ${waited}）。结论要等 testpace land 的结果：它结束后看它的输出，再收尾。`
+    } else {
+      const state = running.queued
+        ? `在排队，等同一个仓库里别的整组跑完再跑（开始排队于 ${when(running.startedAt)}，已排 ${waited}）`
+        : `还在跑（开始于 ${when(running.startedAt)}，已 ${waited}）`
+      result.block = `${place}的整组${state}。结论要等整组结果：等它结束后跑 testpace status 看结果，再收尾。`
+    }
   } else if (!running && last && last.startedAt + last.durationMs > (session.read?.[repo.root] ?? 0) && !blocked.includes(`unread:${last.id}`)) {
     blocked.push(`unread:${last.id}`)
     const outcome = last.result === 'pass' ? '通过' : '失败'

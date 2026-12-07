@@ -39,6 +39,11 @@ export interface FullPart {
    * 交回的部分可以用这个部分的临时文件，由这个部分的 dispose 收拾。
    */
   rerun?(previous: RunRecord): FullPart | undefined
+  /**
+   * 这次整组（record）在这个模块的段里没过、又不能只重跑时：没过不算代码的问题的，说原因（比如大面积没过多半是环境出了问题、
+   * 没过的都是机器忙时超时）。批量合并据此不拆开找是哪个分支（land.ts）。
+   */
+  excuse?(record: RunRecord): string | undefined
   /** 这一轮结束（不管怎么结束）时收拾模块自己的临时文件。 */
   dispose?(): void
 }

@@ -1,6 +1,8 @@
 // 结果记录：放在仓库共用的 .git/testpace/ 下，不进版本库，也不影响工作区内容哈希。
 //   runs.jsonl   每次运行一行，只追加
-//   running/     每个工作区正在跑的命令一份，结束时删掉；等着用整组结果的会话另记一份；整组轮到谁跑（full.turn）
+//   running/     每个工作区正在跑的命令一份，结束时删掉；等着用整组结果的会话另记一份；整组轮到谁跑（full.turn）；
+//                批量合并轮到谁合（land.turn），等着合的分支登记成 kind 为 land 的一份（land.ts）
+//   landing/     批量合并给每个登记的结果，等着的 testpace land 读到后删掉
 //   logs/        每次运行的完整输出
 //   flaky/       时好时坏的测试的名单，一个测试一份（所有工作区共用）
 //   rounds/      每个工作区里各测试连着几轮没过
@@ -77,7 +79,16 @@ export interface RunMarker {
   queued?: boolean
   /** 同 RunRecord.session。 */
   session?: string
+  /** 批量合并登记的分支和提交（kind 为 land）：只合登记时的这个提交，之后再提交的要重新登记。 */
+  branch?: string
+  commit?: string
   log: string
+}
+
+/** 批量合并给一个登记的结果（land.ts）。text 是交给等着的会话的话。 */
+export interface LandResult {
+  status: 'landed' | 'failed' | 'conflict' | 'stopped'
+  text: string
 }
 
 export interface SessionState {
@@ -90,7 +101,7 @@ export interface SessionState {
   rhythm?: boolean
   /** 这个会话在各工作区最近一次看到整组结果的时间（跑了 testpace status，或在前台等到了 testpace full）。 */
   read?: Record<string, number>
-  /** 这个会话在各工作区最近一次起 testpace full 是不是放到了 Claude Code 的后台：是的话那条后台命令结束时 Claude Code 会叫醒会话（stop.ts）。 */
+  /** 这个会话在各工作区最近一次起 testpace full 或 testpace land 是不是放到了 Claude Code 的后台：是的话那条后台命令结束时 Claude Code 会叫醒会话（stop.ts）。 */
   background?: Record<string, boolean>
   /**
    * 这个会话在哪些工作区干活：会话所在目录的工作区，和用改文件的工具（Claude Code 的 Edit、Write、MultiEdit，Codex 的 apply_patch）改过文件的工作区。停止门只为这些工作区问各模块还有什么没处理完（stop.ts）；
@@ -196,6 +207,46 @@ export class Store {
   /** 这次整组跑完，让出来。 */
   giveTurn(id: string): void {
     if (readMarker(this.turnPath)?.id === id) rmSync(this.turnPath, { force: true })
+  }
+
+  private get landTurnPath(): string {
+    return join(this.runningDir, 'land.turn')
+  }
+
+  /** 轮到 marker 这个登记来合一批：同一个仓库同一时间只合一批。别的 testpace land 进程正在合的，返回它，不占。 */
+  takeLandTurn(marker: RunMarker): RunMarker | undefined {
+    return this.take(this.landTurnPath, marker, testpaceAlive)
+  }
+
+  giveLandTurn(id: string): void {
+    if (readMarker(this.landTurnPath)?.id === id) rmSync(this.landTurnPath, { force: true })
+  }
+
+  /** 正在合一批的 testpace land。 */
+  landing(): RunMarker | undefined {
+    const turn = readMarker(this.landTurnPath)
+    return turn && testpaceAlive(turn) ? turn : undefined
+  }
+
+  private landResultPath(id: string): string {
+    return join(this.dir, 'landing', `${id}.json`)
+  }
+
+  landResult(id: string): LandResult | undefined {
+    try {
+      return JSON.parse(readFileSync(this.landResultPath(id), 'utf8')) as LandResult
+    } catch {
+      return undefined
+    }
+  }
+
+  setLandResult(id: string, result: LandResult): void {
+    mkdirSync(join(this.dir, 'landing'), { recursive: true })
+    writeWhole(this.landResultPath(id), JSON.stringify(result))
+  }
+
+  clearLandResult(id: string): void {
+    rmSync(this.landResultPath(id), { force: true })
   }
 
   /**

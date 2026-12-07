@@ -75,6 +75,7 @@ export function started(marker: RunMarker): string {
 
 /** 这个工作区在跑的是哪种命令、什么时候哪个进程起的。 */
 function runningText(marker: RunMarker): string {
+  if (marker.kind === 'land') return `这个工作区的分支 ${marker.branch} 登记了批量合并，在等结果（${started(marker)}）：testpace land 出结果之前不在这里改文件、跑测试`
   if (marker.queued) return `这个工作区有整组在排队，等同一个仓库里别的整组跑完（${started(marker)}）`
   const what = marker.kind === 'full' ? '整组' : ` ${marker.kind} `
   return `这个工作区正在跑${what}（${started(marker)}）`
@@ -82,6 +83,7 @@ function runningText(marker: RunMarker): string {
 
 /** 因为这个工作区已经在跑测试而不跑时的说明。 */
 export function busyText(marker: RunMarker, tree: string): string {
+  if (marker.kind === 'land') return `${runningText(marker)}。`
   const stale = marker.kind === 'full' && marker.tree !== tree ? '那次整组开始后代码改过，它跑完的结果不算当前代码的记录。' : ''
   return `${runningText(marker)}，同一个工作区一次只跑一轮测试，等它结束再跑。${stale}`
 }

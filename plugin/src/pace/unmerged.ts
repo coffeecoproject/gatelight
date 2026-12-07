@@ -52,6 +52,8 @@ export function unmerged(
 ): { keys: string[]; text: string; notice: string } | undefined {
   const branch = currentBranch(repo.root)
   if (!branch || branch.startsWith('merge/')) return undefined
+  // 登记了批量合并、在等结果：已经在合了
+  if (repo.store.running().some(marker => marker.kind === 'land' && marker.worktree === repo.root)) return undefined
   const found = findDefaultBranch(repo.root)
   if (!found.branch || branch === found.branch) return undefined
   const head = headCommit(repo.root)

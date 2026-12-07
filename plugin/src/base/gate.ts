@@ -236,7 +236,7 @@ export function checkRefUpdates(cwd: string, input: string): GateAnswer | undefi
         : worktree !== tree && coverageOf(repo, ignore, worktree).kind !== 'none'
         ? ['工作区的整组通过了，但要落地的内容和工作区不一样：还有没提交的改动或未跟踪的文件。把它们一起提交，或者删掉、加进 .gitignore 后重跑整组。']
         : [
-            '先在要落地的这份代码上跑 testpace full，通过后再落地；合并分支照 gatelight:merge 技能做，在合并分支上测过再快进。',
+            '先在要落地的这份代码上跑 testpace full，通过后再落地；合回默认分支照 gatelight:merge 技能用 testpace land，它在合并分支上跑过整组再快进。',
             ...(hasRemote(root) ? [`只是同步远程的 ${branch} 的话：先 git fetch <远程>，再把 ${branch} 快进到 <远程>/${branch}。`] : []),
           ]
     return {

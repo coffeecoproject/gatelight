@@ -1,5 +1,5 @@
-// testpace 命令行入口：focused、files、full、status、report、verify、install、run，以及 git 钩子调用的 gate。
-// 这里只做装配和分发：底座的命令在 base/commands.ts、base/full.ts，"跑测试"的命令在 pace/commands.ts；
+// testpace 命令行入口：focused、files、full、land、status、report、verify、install、run，以及 git 钩子调用的 gate。
+// 这里只做装配和分发：底座的命令在 base/commands.ts、base/full.ts、base/land.ts，"跑测试"的命令在 pace/commands.ts；
 // status 把底座和各模块的情况合在一起说，也放在这里。这个文件的路径不能变：bin/testpace 和固定入口都按它找。
 
 import './modules.ts'
@@ -11,8 +11,10 @@ import { EXIT } from './base/exit.ts'
 import { duration, short, when } from './base/format.ts'
 import { checks, full } from './base/full.ts'
 import { danglingNote, gateProblem } from './base/gate.ts'
+import { land } from './base/land.ts'
 import { workTreeId } from './base/git.ts'
 import { coverageOf, defaultTips, describeCoverage, started } from './base/repo.ts'
+import type { Store } from './base/store.ts'
 import { suiteOverBudget } from './pace/budget.ts'
 import { files, focused, report, run, verify } from './pace/commands.ts'
 import { commandExists, COMMAND_KEYS, loadConfig } from './pace/config.ts'
@@ -36,6 +38,9 @@ const USAGE = `用法：
   testpace full                  跑整组：接入了的检查（modwall check、testcraft checklist、codekeep check）、full（测试以外的检查），再把 tests 规则找到的全部测试交给 files，
                                  一段没过就停，按当前工作区完整内容记录结果。上一轮没过的、这次改动相关的测试先跑，它们有没过的就停、其余的不跑。
                                  要跑几分钟，能放到后台的就放后台
+  testpace land                  批量合并：用户说合、测试写好提交干净后，在分支所在的工作区里跑（放后台）。登记这个分支当时的提交，
+                                 同一个仓库一次只合一批：把登记了的分支一起合上默认分支、跑一次整组，过了一起快进默认分支；
+                                 没过的拆开重跑找出是哪个分支，冲突的、没过的交回各自的会话。结束时说这个分支的结果
   testpace status                当前代码有没有整组通过记录、有没有正在跑的整组、最近一次结果、配置检查
   testpace report [--days N]     计时诊断，默认最近 28 天
   testpace verify [测试文件...]  核对接入守不守约定：三条命令找得到、合并门在把关、files 对不存在的文件报失败、认 文件:行号；每种测试各给一个文件
@@ -60,6 +65,10 @@ function status(): number {
     lines.push(`当前代码（${short(tree)}）：${describeCoverage(coverageOf(ctx, config.ignore, tree, runs))}`)
 
     for (const marker of ctx.store.running().filter(m => m.worktree === ctx.root)) {
+      if (marker.kind === 'land') {
+        lines.push(`在等批量合并：分支 ${marker.branch}（${marker.commit ? short(marker.commit) : ''}），登记于 ${when(marker.startedAt)}（已等 ${duration(Date.now() - marker.startedAt)}）`)
+        continue
+      }
       if (marker.queued) {
         lines.push(`在排队：整组，等同一个仓库里别的整组跑完再跑，${started(marker)}（已排 ${duration(Date.now() - marker.startedAt)}）`)
         continue
@@ -82,6 +91,8 @@ function status(): number {
     }
     const slow = suiteOverBudget(ctx.store, config.maxTestSeconds)
     if (slow) lines.push(slow)
+    const landing = landingLine(ctx.store)
+    if (landing) lines.push(landing)
   }
 
   lines.push(...flakyStatus(ctx.store, flakyTests(ctx.store), paceRuns(ctx.store)))
@@ -115,6 +126,18 @@ function status(): number {
   return config ? EXIT.ok : EXIT.usage
 }
 
+/** 这个仓库的批量合并：谁在合、哪些分支登记着在等。都没有的不说。 */
+function landingLine(store: Store): string | undefined {
+  const lander = store.landing()
+  const waiting = store
+    .running()
+    .filter(marker => marker.kind === 'land')
+    .sort((a, b) => a.startedAt - b.startedAt)
+  if (!lander && waiting.length === 0) return undefined
+  const now = lander ? `工作区 ${lander.worktree} 在合一批（${when(lander.startedAt)} 开始）` : '没有在合的'
+  return `批量合并：${now}；登记着等结果的分支：${waiting.map(marker => marker.branch).join('、') || '没有'}`
+}
+
 const ENTRY_STATES = {
   installed: '已放好',
   newer: '是更新的版本放的（别的 agent 里装的插件更新），照常用',
@@ -138,12 +161,18 @@ function entryLine(): string {
  * 测试在沙箱里会因为端口、网络被拒跑出假失败，记进去后 report 会当成测试不稳定。
  * gate 不在里面：它由 git 钩子调用，在这里拒绝不是检查结论，钩子会当成没检查而放行。
  */
-const OUTSIDE_SANDBOX = new Set(['focused', 'files', 'checks', 'full', 'verify', 'status'])
+const OUTSIDE_SANDBOX = new Set(['focused', 'files', 'checks', 'full', 'land', 'verify', 'status'])
 
 /** 整组：底座编排，起它的 agent 会话记进记录（停止门只拦起它的会话和等着用它结果的会话）。 */
 async function runFull(): Promise<number> {
   const ctx = context()
   return ctx ? full(ctx, AGENT?.session) : EXIT.usage
+}
+
+/** 批量合并：登记的会话号记进登记和合这一批时跑的整组。 */
+async function runLand(): Promise<number> {
+  const ctx = context()
+  return ctx ? land(ctx, AGENT?.session) : EXIT.usage
 }
 
 async function dispatch([command, ...rest]: string[]): Promise<number> {
@@ -158,6 +187,8 @@ async function dispatch([command, ...rest]: string[]): Promise<number> {
     }
     case 'full':
       return runFull()
+    case 'land':
+      return runLand()
     case 'status':
       return status()
     case 'report':
