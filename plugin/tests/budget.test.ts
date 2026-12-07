@@ -233,4 +233,21 @@ describe('testpace status 说用时上限', () => {
     assert.doesNotMatch(out, /超过用时上限/)
     assert.doesNotMatch(testpace(sampleRepo(), ['status']).out, /超过用时上限/, '还没有用时记录')
   })
+
+  test('删掉的慢测试：下一次跑了全部测试的整组过后，status 不再点名它，还在的照样点名', () => {
+    const repo = sampleRepo()
+    setConfig(repo, { files: 'testpace run node-test', maxTestSeconds: 0.3 })
+    commit(repo, '用 testpace run 跑测试')
+    const head = "import { test } from 'node:test'\nconst wait = ms => new Promise(resolve => setTimeout(resolve, ms))\n\ntest('留下的慢测试', () => wait(600))\n"
+    writeFileSync(join(repo, 'tests', 'slow.test.mjs'), `${head}test('删掉的慢测试', () => wait(600))\n`)
+    const before = testpace(repo, ['full'])
+    assert.equal(before.code, 0, before.out)
+    assert.match(testpace(repo, ['status']).out, /^整组里平时超过用时上限 0\.3 秒的测试有 2 个/m)
+    writeFileSync(join(repo, 'tests', 'slow.test.mjs'), head)
+    const after = testpace(repo, ['full'])
+    assert.equal(after.code, 0, after.out)
+    const out = testpace(repo, ['status']).out
+    assert.match(out, /^整组里平时超过用时上限 0\.3 秒的测试有 1 个，最慢的：tests\/slow\.test\.mjs 「留下的慢测试」/m)
+    assert.doesNotMatch(out, /删掉的慢测试/)
+  })
 })
