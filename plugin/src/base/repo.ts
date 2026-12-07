@@ -9,7 +9,7 @@ import { type Execution, execute } from './execute.ts'
 import { duration, when } from './format.ts'
 import { changedPaths, commonDir, defaultBranch, refTip, repoRoot } from './git.ts'
 import { matcher } from './glob.ts'
-import { newRunId, processAlive, type RunMarker, type RunRecord, Store } from './store.ts'
+import { newRunId, type RunMarker, type RunRecord, Store, testpaceAlive } from './store.ts'
 import { VERSION } from './version.ts'
 
 export interface Repo {
@@ -67,7 +67,7 @@ export function defaultTips(repo: Repo): Record<string, string> {
  * 在跑的那次是什么时候、哪个进程起的。testpace 被强杀后测试可能还在跑，说清楚怎么停。
  */
 export function started(marker: RunMarker): string {
-  const owner = processAlive(marker.pid)
+  const owner = testpaceAlive(marker)
     ? `进程 ${marker.pid}`
     : `起它的 testpace 已经退出，测试进程组 ${marker.group} 还在跑，不要了用 kill -- -${marker.group} 停掉`
   return `${marker.queued ? '开始排队于' : '开始于'} ${when(marker.startedAt)}，${owner}`
@@ -104,7 +104,7 @@ export async function runClaimed(
   const busy = repo.store.claim({ id, kind, pid: process.pid, worktree: repo.root, tree, startedAt, log })
   if (busy) return { busy }
   try {
-    const execution = await execute(command, args, repo.root, log, group => repo.store.update(repo.root, id, { group }), env)
+    const execution = await execute(command, args, repo.root, log, group => repo.store.update(repo.root, id, { group, groupAt: Date.now() }), env)
     return { id, startedAt, log, execution }
   } finally {
     repo.store.release(repo.root, id)
