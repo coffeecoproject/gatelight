@@ -138,6 +138,18 @@ function excused(run: PaceRun, test: TestId): boolean {
   return massFailure(run) || busyTimeout(run, test)
 }
 
+/**
+ * 这次没过不算代码的问题时说原因：大面积没过（多半是环境），或没过的都是机器忙时超时。
+ * 批量合并据此不拆开找是哪个分支，停下来说原因（FullPart.excuse）。
+ */
+export function failureExcuse(run: PaceRun): string | undefined {
+  const failed = run.failed ?? []
+  if (failed.length === 0) return undefined
+  if (massFailure(run)) return `这次大面积没过（${failed.length} 个测试），多半是环境出了问题（服务没起来、中途挂了、库连不上），不是哪个分支的问题`
+  if (failed.every(test => busyTimeout(run, test))) return `${busyCause(run)}，没过的都是超时，多半是机器忙（同时在跑别的测试），不是哪个分支的问题`
+  return undefined
+}
+
 /** 有没过的测试因为同名分不清，没算进 failedTests。 */
 export function unclearFailures(results: TestResult[]): boolean {
   const named = new Set(failedTests(results).map(testKey))

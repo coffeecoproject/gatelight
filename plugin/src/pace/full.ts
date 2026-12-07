@@ -14,7 +14,7 @@ import { measureSlowdown } from './durations.ts'
 import { askLayermap } from './focused.ts'
 import type { PaceRun } from './record.ts'
 import { FIRST_STEP, FULL_STEP, TESTS_STEP } from './report.ts'
-import { describeTests, failedTests, noteResults, reached, readResults, RESULTS_ENV, resultsFile, unclearFailures, unreported, unreportedText, wholeFiles } from './results.ts'
+import { describeTests, failedTests, failureExcuse, noteResults, reached, readResults, RESULTS_ENV, resultsFile, unclearFailures, unreported, unreportedText, wholeFiles } from './results.ts'
 import { testKey } from './testlist.ts'
 import { findTests, testMatcher } from './tests.ts'
 
@@ -69,6 +69,7 @@ export function fullPart(repo: Repo, checksOnly?: boolean): FullPart | { problem
       }
     },
     rerun: previous => rerunFailed(repo, previous as PaceRun, files, env, resultsAt.path),
+    excuse: record => failureExcuse(record as PaceRun),
     dispose: () => resultsAt.dispose(),
   }
 }
@@ -111,6 +112,7 @@ function rerunFailed(repo: Repo, previous: PaceRun, files: string, env: Record<s
         ? `上一轮整组（${when(previous.startedAt)}）在同一份代码上停在先跑的测试，这次只重跑了那时没过的 ${failed.length} 个测试、跑了没跑到的其余 ${rest.length} 个文件`
         : `上一轮整组（${when(previous.startedAt)}）在同一份代码上只有 ${failed.length} 个测试没过，这次只重跑了它们`,
     env,
+    excuse: record => failureExcuse(record as PaceRun),
     finish(failedStep) {
       const results = readResults(resultsPath, repo.root)
       // 停在重跑那段的，其余的没交给 files
