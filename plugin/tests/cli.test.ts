@@ -2,7 +2,7 @@
 
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { before, describe, test } from 'node:test'
 import { landings } from '../src/base/git.ts'
@@ -207,6 +207,25 @@ describe('结果的可信度', () => {
     assert.equal(sh(repo, 'git status --porcelain'), '', 'git 自己看不到这个改动')
     assert.match(testpace(repo, 'status').out, /^当前代码（[0-9a-f]{10}）：没有整组通过记录/)
     assert.equal(sh(repo, 'git ls-files -v src/format.mjs'), 'h src/format.mjs\n', '不动真实索引的标记')
+  })
+
+  test('提交后同一秒里改成一样长的内容也算改动', () => {
+    const repo = sampleRepo()
+    // 文件和索引的修改时间在同一秒（提交后马上改）；ctime 没法手动设，关掉它的比较
+    sh(repo, 'git config core.trustctime false')
+    const file = join(repo, 'src', 'f.mjs')
+    const second = new Date('2026-01-01T00:00:00Z')
+    writeFileSync(file, 'export const f = 1\n')
+    utimesSync(file, second, second)
+    commit(repo, 'f')
+    writeFileSync(file, 'export const f = 2\n')
+    utimesSync(file, second, second)
+    utimesSync(join(repo, '.git', 'index'), second, second)
+    // 在 git status 之前：它会改写真实索引、把这一项标成要重读，就测不出来了
+    const shown = testpace(repo, 'status').out.match(/^当前代码（([0-9a-f]{10})）/)?.[1]
+    assert.equal(sh(repo, 'git status --porcelain'), ' M src/f.mjs\n', 'git 自己看得到这个改动')
+    sh(repo, 'git add -A')
+    assert.equal(shown, sh(repo, 'git write-tree').trim().slice(0, 10), '显示的是提交这份内容会得到的树')
   })
 
   test('整组被信号终止时说明是哪个信号', () => {
