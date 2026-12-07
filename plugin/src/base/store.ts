@@ -1,6 +1,6 @@
 // 结果记录：放在仓库共用的 .git/testpace/ 下，不进版本库，也不影响工作区内容哈希。
 //   runs.jsonl   每次运行一行，只追加
-//   running/     每个工作区正在跑的命令一份，结束时删掉；等着用整组结果的会话另记一份
+//   running/     每个工作区正在跑的命令一份，结束时删掉；等着用整组结果的会话另记一份；整组轮到谁跑（full.turn）
 //   logs/        每次运行的完整输出
 //   flaky/       时好时坏的测试的名单，一个测试一份（所有工作区共用）
 //   rounds/      每个工作区里各测试连着几轮没过
@@ -68,7 +68,10 @@ export interface RunMarker {
   group?: number
   worktree: string
   tree: string
+  /** 开始跑的时间；还在排队的整组是开始排队的时间。 */
   startedAt: number
+  /** 整组还在排队：同一个仓库里别的工作区的整组跑完、轮到它才跑（full.ts）。 */
+  queued?: boolean
   /** 同 RunRecord.session。 */
   session?: string
   log: string
@@ -100,6 +103,9 @@ export interface SessionState {
   /** 执行命令之前只能拒绝、不能只加一句话的 agent（Antigravity）：为了说这几段提示已经拦过一次命令，同样的不再拦（hook.ts）。 */
   refused?: string[]
 }
+
+/** 占了轮次、还没登记工作区的整组，这么久之内算在跑（占轮次和登记之间只隔几毫秒；进程号会被别的进程重用，不能一直认）。 */
+const TURN_CLAIM_MS = 60_000
 
 /** 会话记录留多久。 */
 export const SESSION_KEEP_MS = 7 * 24 * 3600 * 1000
@@ -164,8 +170,36 @@ export class Store {
    * 已经有在跑的，返回它，不占；登记的进程都不在了的（被强杀、机器重启）清掉再占。
    */
   claim(marker: RunMarker): RunMarker | undefined {
+    return this.take(this.markerPath(marker.worktree), marker, markerAlive)
+  }
+
+  private get turnPath(): string {
+    return join(this.runningDir, 'full.turn')
+  }
+
+  /**
+   * 轮到 marker 这次整组跑：同一个仓库同一时间只有一个整组在跑。已经轮到别的、它还在跑的，返回它，不占；
+   * 占着的整组已经结束（工作区的登记没了、换成了别的、进程都不在了）的，清掉再占。
+   * 前面没有整组时先占轮次再登记工作区（full.ts），中间那一会儿还没有登记：占的进程还在、刚占不久的也算在跑。
+   */
+  takeTurn(marker: RunMarker): RunMarker | undefined {
+    return this.take(this.turnPath, marker, turn => {
+      const holder = readMarker(this.markerPath(turn.worktree))
+      if (holder?.id === turn.id) return markerAlive(holder)
+      return Date.now() - turn.startedAt < TURN_CLAIM_MS && processAlive(turn.pid)
+    })
+  }
+
+  /** 这次整组跑完，让出来。 */
+  giveTurn(id: string): void {
+    if (readMarker(this.turnPath)?.id === id) rmSync(this.turnPath, { force: true })
+  }
+
+  /**
+   * 原子地在 path 放下 marker。那里已经有、alive 认它还在用的，返回它，不放；不在用的（被强杀、机器重启）清掉再放。
+   */
+  private take(path: string, marker: RunMarker, alive: (existing: RunMarker) => boolean): RunMarker | undefined {
     mkdirSync(this.runningDir, { recursive: true })
-    const path = this.markerPath(marker.worktree)
     // 先写好一份完整的，再用 link 原子地放到位：别人看到的登记总是完整的，不会把写了一半的当成坏了清掉
     const ready = tempPath(path)
     writeFileSync(ready, JSON.stringify(marker))
@@ -178,7 +212,7 @@ export class Store {
           if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
         }
         const existing = readMarker(path)
-        if (existing && markerAlive(existing)) return existing
+        if (existing && alive(existing)) return existing
         // 清掉过期的登记：先改名挪开再核对，挪走的要是别人刚占上的，放回去
         const moved = tempPath(path)
         try {
@@ -187,7 +221,7 @@ export class Store {
           continue
         }
         const taken = readMarker(moved)
-        if (taken && markerAlive(taken)) {
+        if (taken && alive(taken)) {
           try {
             linkSync(moved, path)
           } catch {

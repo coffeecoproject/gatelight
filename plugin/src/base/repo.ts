@@ -70,11 +70,12 @@ export function started(marker: RunMarker): string {
   const owner = processAlive(marker.pid)
     ? `进程 ${marker.pid}`
     : `起它的 testpace 已经退出，测试进程组 ${marker.group} 还在跑，不要了用 kill -- -${marker.group} 停掉`
-  return `开始于 ${when(marker.startedAt)}，${owner}`
+  return `${marker.queued ? '开始排队于' : '开始于'} ${when(marker.startedAt)}，${owner}`
 }
 
 /** 这个工作区在跑的是哪种命令、什么时候哪个进程起的。 */
 function runningText(marker: RunMarker): string {
+  if (marker.queued) return `这个工作区有整组在排队，等同一个仓库里别的整组跑完（${started(marker)}）`
   const what = marker.kind === 'full' ? '整组' : ` ${marker.kind} `
   return `这个工作区正在跑${what}（${started(marker)}）`
 }

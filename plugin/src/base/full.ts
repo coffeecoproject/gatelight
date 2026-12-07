@@ -2,6 +2,7 @@
 // 检查随插件一起装，没有在本机另外登记检查的入口：模块的顺序就是各段的顺序（src/modules.ts）。
 
 import { appendFileSync, existsSync, statSync } from 'node:fs'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { countedIgnore, loadContract } from './contract.ts'
 import { type Execution, execute, joined } from './execute.ts'
 import { EXIT } from './exit.ts'
@@ -98,24 +99,94 @@ async function run(ctx: Repo, sessionId: string | undefined, ignore: string[], p
 
   const elsewhere = ctx.store.running().find(marker => marker.kind === 'full' && marker.tree === tree && marker.worktree !== ctx.root)
   if (elsewhere) {
-    console.log(`工作区 ${elsewhere.worktree} 正在跑同一份代码的整组（${started(elsewhere)}）。等它结束后用 testpace status 看结果。`)
+    console.log(`工作区 ${elsewhere.worktree} ${elsewhere.queued ? '在排队跑' : '正在跑'}同一份代码的整组（${started(elsewhere)}）。等它结束后用 testpace status 看结果。`)
     return EXIT.busy
   }
 
   const startedAt = Date.now()
   const id = newRunId(startedAt)
-  const log = ctx.store.logPath(id)
-  const session = sessionId ? { session: sessionId } : {}
-  const busy = ctx.store.claim({ id, kind: 'full', pid: process.pid, worktree: ctx.root, tree, startedAt, ...session, log })
+  const marker: RunMarker = { id, kind: 'full', pid: process.pid, worktree: ctx.root, tree, startedAt, ...(sessionId ? { session: sessionId } : {}), log: ctx.store.logPath(id) }
+  // 前面没有整组的，先占住轮次再登记：登记一开始就是在跑，不经过排队
+  const turn = aheadOf(ctx, marker).length === 0 && !ctx.store.takeTurn(marker)
+  const busy = ctx.store.claim(turn ? marker : { ...marker, queued: true })
+  if (busy) ctx.store.giveTurn(id)
   if (busy?.kind === 'full') {
     if (sessionId) ctx.store.waitOn(busy, sessionId)
-    console.log(`这个工作区已有整组在跑（${started(busy)}）。等它结束后用 testpace status 看结果。`)
+    console.log(`这个工作区已有整组在${busy.queued ? '排队' : '跑'}（${started(busy)}）。等它结束后用 testpace status 看结果。`)
     return EXIT.busy
   }
   if (busy) {
     console.log(busyText(busy, tree))
     return EXIT.busy
   }
+
+  let released: string[] | undefined
+  const release = (): string[] => {
+    ctx.store.giveTurn(id)
+    released = ctx.store.release(ctx.root, id)
+    return released
+  }
+  try {
+    if (turn) return await runTurn(ctx, marker, runs, parts, release)
+    const waited = await waitForTurn(ctx, { ...marker, queued: true })
+    // 排队的时候代码可能又改了，别的工作区也可能跑过了同一份代码：轮到了再算一遍
+    const now = workTreeId(ctx.root)
+    const latest = ctx.store.readRuns()
+    const queue = `排了 ${duration(waited.ms)}，`
+    const after = coverageOf(ctx, ignore, now, latest)
+    if (after.kind !== 'none') {
+      console.log(`${queue}轮到时这份代码${describeCoverage(after)}，不重跑。`)
+      return EXIT.ok
+    }
+    console.log(`${queue}轮到了，开始跑。`)
+    if (now !== tree) ctx.store.update(ctx.root, id, { tree: now })
+    return await runTurn(ctx, { ...marker, tree: now, startedAt: waited.startedAt }, latest, parts, release)
+  } finally {
+    if (!released) release()
+  }
+}
+
+/** 轮询排队的间隔。 */
+const QUEUE_POLL_MS = 2000
+
+/**
+ * 排在这个整组前面的：别的工作区在跑的整组（没有 queued 的登记是老版本 testpace 起的，也算在跑），
+ * 和比它先来排队的。它自己还没排队时，别的工作区的整组都在它前面。
+ */
+function aheadOf(ctx: Repo, marker: RunMarker): RunMarker[] {
+  const earlier = (other: RunMarker): boolean => other.startedAt < marker.startedAt || (other.startedAt === marker.startedAt && other.id < marker.id)
+  return ctx.store.running().filter(other => other.kind === 'full' && other.worktree !== ctx.root && (!other.queued || !marker.queued || earlier(other)))
+}
+
+/**
+ * 同一个仓库一次只跑一个整组：几个整组挤在一台机器上同时跑都会变慢，长测试就是这时超时的。
+ * 排着队（marker 已登记成排队）等前面的跑完，先来先跑；轮到了把登记改成在跑。返回排了多久、开始跑的时间。
+ */
+async function waitForTurn(ctx: Repo, marker: RunMarker): Promise<{ ms: number; startedAt: number }> {
+  const since = Date.now()
+  let said = false
+  for (;;) {
+    const ahead = aheadOf(ctx, marker)
+    // 轮到谁由 takeTurn 原子地定：两个几乎同时来、谁都没看见谁排在前面时，也只有一个能跑
+    if (ahead.length === 0 && !ctx.store.takeTurn(marker)) {
+      const startedAt = Date.now()
+      ctx.store.update(ctx.root, marker.id, { queued: false, startedAt })
+      return { ms: startedAt - since, startedAt }
+    }
+    if (!said) {
+      said = true
+      const first = ahead.find(other => !other.queued) ?? ahead[0]
+      const now = first ? `工作区 ${first.worktree} 的整组${first.queued ? '在排队' : '正在跑'}（${started(first)}）` : '别的工作区有整组正在跑'
+      const more = ahead.length > 1 ? `，前面一共 ${ahead.length} 个` : ''
+      console.log(`同一个仓库一次只跑一个整组：${now}${more}，排队等${ahead.length > 1 ? '它们' : '它'}跑完再跑。`)
+    }
+    await sleep(QUEUE_POLL_MS)
+  }
+}
+
+async function runTurn(ctx: Repo, marker: RunMarker, runs: RunRecord[], parts: FullPart[], release: () => string[]): Promise<number> {
+  const { id, log, tree, startedAt } = marker
+  const session = marker.session ? { session: marker.session } : {}
 
   const rerun = rerunPart(runs, tree, parts)
   const running = rerun ? [rerun.part] : parts
@@ -145,7 +216,7 @@ async function run(ctx: Repo, sessionId: string | undefined, ignore: string[], p
       }
     }
   } finally {
-    waiting = ctx.store.release(ctx.root, id)
+    waiting = release()
   }
   if (!execution) throw new Error('整组没有运行')
 
