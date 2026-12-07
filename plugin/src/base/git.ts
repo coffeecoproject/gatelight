@@ -1,7 +1,7 @@
 // 和 git 打交道的部分：仓库位置、工作区内容哈希、默认分支、落地历史。
 
 import { execFileSync, spawnSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
@@ -58,7 +58,8 @@ function withTempIndex<T>(root: string, fn: (env: Record<string, string>) => T):
   const dir = mkdtempSync(join(tmpdir(), 'testpace-index-'))
   const tmpIndex = join(dir, 'index')
   try {
-    if (existsSync(index)) copyFileSync(index, tmpIndex)
+    // 保留修改时间：git 只对和索引文件同一秒改过的文件比内容，副本时间一新，提交后同一秒里改成一样长的文件就被当成没改
+    if (existsSync(index)) cpSync(index, tmpIndex, { preserveTimestamps: true })
     return fn({ GIT_INDEX_FILE: tmpIndex })
   } finally {
     rmSync(dir, { recursive: true, force: true })

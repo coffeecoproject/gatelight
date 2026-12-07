@@ -50,8 +50,7 @@ describe('testpace land：不登记的情况', () => {
 
   test('工作区有没提交的改动（没跟踪的文件也算）：拒绝', () => {
     const { repo, store } = onBranch()
-    // 长度和提交的不一样：提交后同一秒里改成一样长的内容，workTreeId 在复制出的临时索引上按大小和修改时间认不出改过
-    writeFileSync(join(repo, 'src', 'feat.mjs'), 'export const feat = 22\n')
+    writeFileSync(join(repo, 'src', 'feat.mjs'), 'export const feat = 2\n')
     assert.match(refused(repo, store), /^工作区有没提交的改动/)
     sh(repo, 'git checkout -q -- src/feat.mjs')
     writeFileSync(join(repo, 'src', 'new.mjs'), 'export const x = 1\n')
