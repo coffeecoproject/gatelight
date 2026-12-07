@@ -5,6 +5,7 @@ import { commandWord, parseConfig } from '../src/pace/config.ts'
 import { parseContract } from '../src/base/contract.ts'
 import { findCoverage } from '../src/base/coverage.ts'
 import { cleanLines, failureExcerpt } from '../src/base/excerpt.ts'
+import { type Execution, joined } from '../src/base/execute.ts'
 import { duration } from '../src/base/format.ts'
 import { matcher } from '../src/base/glob.ts'
 import { failedThenPassed, fileRole, fullSteps, landingCost, renderReport, repeatedFiles, rerunsAfterFailure, weekly } from '../src/pace/report.ts'
@@ -346,6 +347,25 @@ describe('verify', () => {
     assert.equal(firstTest('const testing = 1\nexport function it() {}\n'), undefined)
     // 钩子和配置那一行没有测试，按行跑会落空：跳过它们
     assert.deepEqual(firstTest("test.use({ locale: 'zh' })\ntest.beforeEach(() => {})\ntest.describe.configure({ mode: 'serial' })\ntest.skip('a', () => {})\n"), { line: 4, column: 1 })
+  })
+})
+
+describe('整组几段合起来算一次', () => {
+  const part = (durationMs: number, load: number, exitCode = 0): Execution => ({ exitCode, signal: null, interrupted: false, durationMs, load })
+
+  test('第一段原样就是合起来的结果', () => {
+    assert.deepEqual(joined(undefined, part(1200, 1.7, 3)), part(1200, 1.7, 3))
+  })
+
+  test('用时相加，负载按各段用时加权平均（两位小数），退出码等照最后一段', () => {
+    assert.deepEqual(joined(part(3000, 2), part(1000, 0.4, 1)), part(4000, 1.6, 1))
+    assert.deepEqual(joined(part(1000, 1), part(2000, 0)), part(3000, 0.33))
+    // 三段：一段一段接上去，长的那段占得多
+    assert.deepEqual(joined(joined(part(1000, 0), part(1000, 0)), part(2000, 2)), part(4000, 1))
+  })
+
+  test('几段用时加起来是 0：负载取最后一段的', () => {
+    assert.deepEqual(joined(part(0, 3), part(0, 0.5)), part(0, 0.5))
   })
 })
 

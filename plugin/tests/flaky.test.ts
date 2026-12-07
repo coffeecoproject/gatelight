@@ -3,14 +3,14 @@
 
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { availableParallelism } from 'node:os'
 import { join } from 'node:path'
 import { describe, test } from 'node:test'
 import { handle } from '../src/base/hook.ts'
 import { KEEP_LOGS } from '../src/base/store.ts'
-import { MASS } from '../src/pace/results.ts'
-import { commit, ENV, runs, sampleRepo, setConfig, tempDir, testpace } from './helpers.ts'
+import { busyCause, MASS } from '../src/pace/results.ts'
+import { commit, ENV, runs, sampleRepo, setConfig, tempDir, testpace, withoutLayermap } from './helpers.ts'
 
 /**
  * 第 FAIL_ON 里列的那几次调用（从 0 数）没过，其余都过。
@@ -289,6 +289,62 @@ describe('时好时坏名单上的日志', () => {
     assert.match(readFileSync(/没过那次的日志：(.+)\n/.exec(status)![1]!, 'utf8'), /第 0 次没过/)
     assert.match(readFileSync(/过了那次的日志：(.+)\n/.exec(status)![1]!, 'utf8'), /✔ 时过时不过/)
   })
+
+  /** 名单目录里留着的日志。 */
+  const keptLogs = (repo: string): string[] => readdirSync(join(repo, '.git', 'testpace', 'flaky')).filter(name => name.endsWith('.log'))
+
+  test('连跑 3 次证明修好、从名单上去掉时，留下的两份日志一起删掉', () => {
+    const { repo, env } = flipRepo('0')
+    listFlip(repo, env)
+    assert.equal(keptLogs(repo).length, 2, '记进名单时留了没过、过了两份')
+    const proven = testpace(repo, ['files', '--repeat', '3', 'tests/flip.test.mjs'], env)
+    assert.match(proven.out, new RegExp(`${FLIP_TEST.source} 连跑 3 次都过了，从时好时坏名单上去掉`))
+    assert.deepEqual(keptLogs(repo), [])
+  })
+
+  test('名单上的测试不在了、从名单上去掉时，留下的两份日志一起删掉', () => {
+    const { repo, env } = flipRepo('0')
+    listFlip(repo, env)
+    assert.equal(keptLogs(repo).length, 2, '记进名单时留了没过、过了两份')
+    writeFileSync(join(repo, 'tests', 'flip.test.mjs'), FLIP.replace('时过时不过', '换了名字'))
+    const gone = testpace(repo, ['files', 'tests/flip.test.mjs'], env)
+    assert.match(gone.out, new RegExp(`${FLIP_TEST.source} 不在了（删掉或改了名），从时好时坏名单上去掉`))
+    assert.deepEqual(keptLogs(repo), [])
+  })
+
+  test('框架重试后才过的：只有一次运行，status 显示「日志：」留下的那一份，日志目录里的被清掉后也读得到', () => {
+    const repo = sampleRepo()
+    // 自己交结果的跑法（不经 testpace run）：每个文件交一条重试后才过的结果，日志里写一句好认的话
+    writeFileSync(
+      join(repo, 'scripts', 'retried.mjs'),
+      `import { appendFileSync, realpathSync } from 'node:fs'
+for (const file of process.argv.slice(2)) {
+  console.log('重试才过：第一次没过，重试后过了')
+  appendFileSync(process.env.TESTPACE_RESULTS, JSON.stringify({ file: realpathSync(file), line: 3, name: '重试才过', status: 'passed', retried: true }) + '\\n')
+}
+`,
+    )
+    writeFileSync(join(repo, 'tests', 'retry.test.mjs'), "import { test } from 'node:test'\n\ntest('重试才过', () => {})\n")
+    setConfig(repo, { files: 'node scripts/retried.mjs' })
+    commit(repo, '自己交结果的跑法')
+    const first = testpace(repo, ['files', 'tests/retry.test.mjs'])
+    assert.equal(first.code, 0, first.out)
+    assert.match(first.out, /时好时坏：tests\/retry\.test\.mjs:3 「重试才过」 框架重试之后才过/)
+    const original = runs(repo).at(-1)!.log as string
+    assert.equal(keptLogs(repo).length > 0, true, '记进名单时留了一份')
+
+    const logs = join(repo, '.git', 'testpace', 'logs')
+    for (let i = 0; i < KEEP_LOGS; i += 1) writeFileSync(join(logs, `99990101T${String(i).padStart(6, '0')}Z-0-fill.log`), '')
+    testpace(repo, ['files', 'tests/retry.test.mjs'])
+    assert.equal(existsSync(original), false, '日志目录里的那份清掉了')
+
+    const status = testpace(repo, ['status']).out
+    assert.match(status, /  tests\/retry\.test\.mjs:3 「重试才过」：.+框架重试之后才过\n    日志：.+\n    证明修好：/)
+    assert.doesNotMatch(status, /没过那次的日志|过了那次的日志/)
+    const kept = /    日志：(.+)\n/.exec(status)![1]!
+    assert.notEqual(kept, original)
+    assert.match(readFileSync(kept, 'utf8'), /重试才过：第一次没过，重试后过了/)
+  })
 })
 
 describe('机器忙时超时', () => {
@@ -363,6 +419,51 @@ test('看运气', () => { if (process.env.BUSY_FAIL) throw new Error('没过') }
     assert.equal(again.code, 0, again.out)
     assert.doesNotMatch(again.out, /^时好时坏：/m)
     assert.doesNotMatch(listed(repo, env), /赶时间/)
+  })
+
+  test('机器负载刚好是 CPU 核数（每核 1）就算机器忙；每核 0.99 不算，超时没过照样记进时好时坏', () => {
+    const { repo, env } = busyRepo()
+    const perCore = (load: number): string => String(load * availableParallelism())
+
+    const atLine = testpace(repo, ['files', 'tests/busy.test.mjs'], { ...env, BUSY_TIMEOUT: '5', FAKE_LOADAVG: perCore(1) })
+    assert.equal(atLine.code, 1, atLine.out)
+    assert.equal(runs(repo).at(-1)!.load, 1)
+    assert.match(atLine.out, /这次跑的时候机器负载是 CPU 核数的 1 倍，这些没过是超时：tests\/busy\.test\.mjs:5 「赶时间」。多半是机器忙/)
+    const recovered = testpace(repo, ['files', 'tests/busy.test.mjs'], env)
+    assert.equal(recovered.code, 0, recovered.out)
+    assert.doesNotMatch(recovered.out, /^时好时坏：/m)
+
+    const below = testpace(repo, ['files', 'tests/busy.test.mjs'], { ...env, BUSY_TIMEOUT: '5', FAKE_LOADAVG: perCore(0.99) })
+    assert.equal(below.code, 1, below.out)
+    const record = runs(repo).at(-1)!
+    assert.equal(record.load, 0.99)
+    assert.ok((record.slowdown as number) < 1.5, `slowdown ${record.slowdown}`)
+    assert.doesNotMatch(below.out, /机器忙/)
+    const again = testpace(repo, ['files', 'tests/busy.test.mjs'], env)
+    assert.equal(again.code, 0, again.out)
+    assert.match(again.out, /时好时坏：tests\/busy\.test\.mjs:5 「赶时间」 这次过了/)
+    assert.match(listed(repo, env), /赶时间/)
+  })
+
+  test('比平时慢 1.5 倍以上、机器负载也到了核数：说的是比平时慢几倍', () => {
+    assert.equal(busyCause({ slowdown: 1.5, load: 2 }), '这次比平时慢 1.5 倍')
+    assert.equal(busyCause({ slowdown: 1.49, load: 2 }), '这次跑的时候机器负载是 CPU 核数的 2 倍')
+  })
+})
+
+describe('运行记录上的机器负载', () => {
+  test('files 和整组的运行记录上都记下跑的时候每核的负载', () => {
+    const repo = sampleRepo()
+    const env = withoutLayermap({ ...ENV, FAKE_LOADAVG: String(0.5 * availableParallelism()) })
+    assert.equal(testpace(repo, ['files', 'tests/price.test.mjs'], env).code, 0)
+    assert.equal(testpace(repo, ['full'], env).code, 0)
+    assert.deepEqual(
+      runs(repo).map(run => [run.kind, run.load]),
+      [
+        ['files', 0.5],
+        ['full', 0.5],
+      ],
+    )
   })
 })
 
