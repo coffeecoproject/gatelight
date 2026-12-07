@@ -6,6 +6,7 @@
 //   rounds/      每个工作区里各测试连着几轮没过
 //   durations.json  每个测试平时跑多久（所有工作区共用）
 
+import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { appendFileSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -66,6 +67,8 @@ export interface RunMarker {
   pid: number
   /** 测试命令的进程组：testpace 被强杀后测试可能还在跑，看它才知道这个工作区是不是真的空出来了。 */
   group?: number
+  /** 记下进程组的时间：组长得是这之前起的，之后才起、用上同一个号的是别的进程（markerAlive）。 */
+  groupAt?: number
   worktree: string
   tree: string
   /** 开始跑的时间；还在排队的整组是开始排队的时间。 */
@@ -186,7 +189,7 @@ export class Store {
     return this.take(this.turnPath, marker, turn => {
       const holder = readMarker(this.markerPath(turn.worktree))
       if (holder?.id === turn.id) return markerAlive(holder)
-      return Date.now() - turn.startedAt < TURN_CLAIM_MS && processAlive(turn.pid)
+      return Date.now() - turn.startedAt < TURN_CLAIM_MS && testpaceAlive(turn)
     })
   }
 
@@ -243,10 +246,17 @@ export class Store {
     writeWhole(path, JSON.stringify({ ...marker, ...change }))
   }
 
-  /** 放开这个工作区，返回等着用这次结果的会话。 */
+  /** 放开这个工作区，返回等着用这次结果的会话（还没被 takeWaiting 拿走的）。 */
   release(worktree: string, id: string): string[] {
-    const path = this.markerPath(worktree)
     // 先把等待名单整个挪走再放开工作区：放开之后下一次运行的等待记录写进新的名单，不会被这里删掉
+    const sessions = this.takeWaiting(worktree, id)
+    const path = this.markerPath(worktree)
+    if (readMarker(path)?.id === id) rmSync(path, { force: true })
+    return sessions
+  }
+
+  /** 拿走等着用这次结果的会话（整个名单挪开），工作区还占着：整组先写下记录再放开（full.ts）。 */
+  takeWaiting(worktree: string, id: string): string[] {
     const waitingPath = this.waitingPath(worktree)
     const taken = tempPath(waitingPath)
     let lines: string[] = []
@@ -257,7 +267,6 @@ export class Store {
     } catch {
       // 没有人等
     }
-    if (readMarker(path)?.id === id) rmSync(path, { force: true })
     const sessions = lines.filter(line => line.startsWith(`${id} `)).map(line => line.slice(id.length + 1))
     return [...new Set(sessions)]
   }
@@ -355,9 +364,35 @@ function readMarker(path: string): RunMarker | undefined {
   }
 }
 
-/** 登记的 testpace 进程或测试的进程组还有一个在。 */
+/**
+ * 登记的 testpace 进程或测试的进程组还有一个在。进程号会被重用（忙的机器上一两个小时就绕一圈）：被杀掉的运行留下的登记，
+ * 进程号被后起的长期进程用上了，不能一直当它在跑，否则整个仓库的整组都排在它后面（full.ts）。
+ */
 function markerAlive(marker: RunMarker): boolean {
-  return processAlive(marker.pid) || (marker.group !== undefined && processAlive(-marker.group))
+  return testpaceAlive(marker) || (marker.group !== undefined && groupAlive(marker.group, marker.groupAt))
+}
+
+/** 登记的 testpace 进程还在：同一个进程号上、登记之后才起的进程不算。 */
+export function testpaceAlive(marker: RunMarker): boolean {
+  if (!processAlive(marker.pid)) return false
+  const start = processInfo(marker.pid)?.start
+  return start === undefined || start <= marker.startedAt
+}
+
+/** 测试的进程组还在。组长还在的，得是 at（记下进程组时）之前起的；组长已经退出、组里还有进程的，照旧算在。 */
+function groupAlive(group: number, at: number | undefined): boolean {
+  if (!processAlive(-group)) return false
+  if (at === undefined) return true
+  const leader = processInfo(group)
+  return leader === undefined || leader.group !== group || leader.start <= at
+}
+
+/** 进程什么时候起的（ps 的 lstart 只到秒，舍掉的零头只会让它显得早一点）、在哪个进程组。查不到给 undefined，按查不到的照旧算。 */
+function processInfo(pid: number): { start: number; group: number } | undefined {
+  const ps = spawnSync('ps', ['-o', 'pgid=,lstart=', '-p', String(pid)], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } })
+  const match = ps.status === 0 ? /^\s*(\d+)\s+(.+?)\s*$/.exec(ps.stdout) : null
+  const start = match ? Date.parse(match[2] as string) : Number.NaN
+  return match && !Number.isNaN(start) ? { start, group: Number(match[1]) } : undefined
 }
 
 /** 进程（pid 为负时是进程组）还在。 */

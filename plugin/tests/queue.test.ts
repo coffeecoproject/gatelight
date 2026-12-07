@@ -180,6 +180,27 @@ describe('同一个仓库一次只跑一个整组', () => {
     }
   })
 
+  test('排队时代码改了：轮到时按改后的代码找测试，排队时加的测试也跑到，没过就不留通过记录', { timeout: 60_000 }, async () => {
+    const w = workspaces(['a', 'b'])
+    try {
+      const a = w.full('a')
+      await until('a 的整组开始', () => w.order().includes('start a'))
+      const b = w.full('b')
+      await until('b 排队', () => b.out().includes(QUEUED))
+      // 排队时在 b 加一个没过的测试并提交
+      writeFileSync(join(w.dirs.b, 'tests', 'added.test.mjs'), "import assert from 'node:assert/strict'\nimport { test } from 'node:test'\n\ntest('added while queued', () => {\n  assert.equal(1, 2)\n})\n")
+      commit(w.dirs.b, 'added')
+
+      w.go('a', 'b')
+      assert.equal(await a.done, 0, a.out())
+      assert.equal(await b.done, 1, b.out())
+      assert.match(b.out(), /^整组失败：全部测试（3 个文件）没通过/m)
+      assert.deepEqual(passedIn(w.repo), [w.roots.a], 'b 改后的代码没有通过记录')
+    } finally {
+      await w.cleanup()
+    }
+  })
+
   test('前面整组的 testpace 被强杀、测试进程组还在跑：排着的继续等，进程组结束后才开始', { timeout: 60_000 }, async () => {
     const w = workspaces(['a', 'b'])
     try {
@@ -259,6 +280,56 @@ describe('同一个仓库一次只跑一个整组', () => {
     } finally {
       writeFileSync(gate, '')
       await legacyDone
+      await w.cleanup()
+    }
+  })
+
+  test('留下的整组登记的进程号被后起的别的进程用上了：不当在跑，后起的整组不排队', { timeout: 60_000 }, async () => {
+    const w = workspaces(['a', 'b'])
+    // a 的整组早被杀掉，登记留着；进程号绕了一圈，现在属于一个后起的进程（用一个等放行的 sh 代替）
+    const gate = join(w.dirs.a, '..', 'go', 'other')
+    const other = spawn('/bin/sh', ['-c', `while [ ! -f '${gate}' ]; do sleep 0.1; done`])
+    const otherDone = new Promise(resolve => other.on('exit', resolve))
+    const store = new Store(join(w.repo, '.git'))
+    try {
+      assert.equal(store.claim({ id: 'gone', kind: 'full', pid: other.pid ?? 0, worktree: w.roots.a, tree: 't', startedAt: Date.now() - 3_600_000, log: '/dev/null' }), undefined)
+      w.go('b')
+      const b = w.full('b')
+      let exited = false
+      void b.done.then(() => (exited = true))
+      await until('b 跑完或排队', () => exited || b.out().includes(QUEUED))
+      // 排了队就会一直等那个进程：先断言，没过时 finally 放行它，b 才结束
+      assert.doesNotMatch(b.out(), /排队/)
+      assert.equal(await b.done, 0, b.out())
+    } finally {
+      writeFileSync(gate, '')
+      await otherDone
+      await w.cleanup()
+    }
+  })
+
+  test('排着队的整组代码改了：用它原来那份代码起的整组不当作"别处在跑同一份代码"挡回，照样排队、轮到了跑', { timeout: 60_000 }, async () => {
+    const w = workspaces(['a', 'b', 'c'])
+    try {
+      const a = w.full('a')
+      await until('a 的整组开始', () => w.order().includes('start a'))
+      const b = w.full('b')
+      await until('b 排队', () => b.out().includes(QUEUED))
+      const before = sh(w.dirs.b, 'git rev-parse HEAD').trim()
+      // b 排队时代码改了；c 换成 b 原来那份代码：b 轮到时跑的是改后的，原来那份要靠 c 自己跑
+      writeFileSync(join(w.dirs.b, 'src', 'later.mjs'), 'export const later = 1\n')
+      commit(w.dirs.b, 'later')
+      sh(w.dirs.c, `git checkout -q --detach ${before}`)
+      const c = w.full('c')
+      let exited = false
+      void c.done.then(() => (exited = true))
+      await until('c 排队或退出', () => exited || c.out().includes(QUEUED))
+      assert.equal(exited, false, c.out())
+
+      w.go('a', 'b', 'c')
+      assert.deepEqual(await Promise.all([a.done, b.done, c.done]), [0, 0, 0], [a.out(), b.out(), c.out()].join('\n'))
+      assert.deepEqual(passedIn(w.repo), [w.roots.a, w.roots.b, w.roots.c].sort())
+    } finally {
       await w.cleanup()
     }
   })

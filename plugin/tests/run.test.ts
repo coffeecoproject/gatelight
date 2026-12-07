@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { delimiter, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { before, describe, test } from 'node:test'
-import { BIN, ENV, reported, sampleRepo, setConfig, tempDir, testpace, type Result } from './helpers.ts'
+import { BIN, ENV, reported, sampleRepo, setConfig, tempDir, testpace, type Result, writtenPids } from './helpers.ts'
 
 const PASSING = "import { test } from 'node:test'\nimport assert from 'node:assert/strict'\ntest('一加一', () => assert.equal(1 + 1, 2))\n"
 
@@ -140,8 +140,7 @@ describe('testpace run node-test', () => {
     writeFileSync(join(dir, 'slow.test.mjs'), `import { test } from 'node:test'\nimport { writeFileSync } from 'node:fs'\ntest('很慢', async () => {\n  writeFileSync(${JSON.stringify(pidFile)}, String(process.pid))\n  await new Promise(resolve => setTimeout(resolve, 60_000))\n})\n`)
     const child = spawn(BIN, ['run', 'node-test', 'slow.test.mjs'], { cwd: dir, env: { ...ENV, TMPDIR: tmp }, stdio: 'ignore' })
     const closed = new Promise<number | null>(resolve => child.on('close', code => resolve(code)))
-    while (!existsSync(pidFile)) await sleep(50)
-    const pid = Number(readFileSync(pidFile, 'utf8'))
+    const pid = (await writtenPids(pidFile, 1))[0]!
     child.kill('SIGTERM')
     // 测试要等一分钟才结束：testpace 没把 node 停掉，就等不到它在几秒内退出
     const code = await Promise.race([closed, sleep(10_000, 'timeout' as const, { ref: false })])

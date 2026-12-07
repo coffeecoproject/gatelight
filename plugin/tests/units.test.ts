@@ -13,7 +13,8 @@ import { KEEP_LOGS, Store } from '../src/base/store.ts'
 import type { PaceRun } from '../src/pace/record.ts'
 import { firstTest } from '../src/pace/verify.ts'
 import { spawnGroup } from '../src/base/process-group.ts'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { writtenPids } from './helpers.ts'
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -377,8 +378,7 @@ describe('进程组', () => {
     const stubborn = "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)"
     const script = `${stubborn}; const c = require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(stubborn)}], { stdio: 'ignore' }); require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, process.pid + ' ' + c.pid)`
     const running = spawnGroup(process.execPath, ['-e', script], { cwd: dir, env: process.env, stdio: 'ignore', stopSignal: 'SIGTERM', killAfterMs: 300 })
-    while (!existsSync(pidFile)) await sleep(20)
-    const pids = readFileSync(pidFile, 'utf8').split(' ').map(Number)
+    const pids = await writtenPids(pidFile, 2)
     const alive = (pid: number): boolean => {
       try {
         process.kill(pid, 0)

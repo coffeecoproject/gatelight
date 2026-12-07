@@ -3,12 +3,12 @@
 
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { before, describe, test } from 'node:test'
-import { BIN, ENV, reported, tempDir, type Result } from './helpers.ts'
+import { BIN, ENV, reported, tempDir, type Result, writtenPids } from './helpers.ts'
 
 const VITEST = dirname(createRequire(import.meta.url).resolve('vitest/package.json'))
 
@@ -147,8 +147,7 @@ describe('testpace run vitest', () => {
     write('slow.test.ts', `import { expect, test } from 'vitest'\nimport { writeFileSync } from 'node:fs'\ntest('很慢', () => {\n  writeFileSync(${JSON.stringify(pidFile)}, String(process.pid))\n  const end = Date.now() + 60_000\n  while (Date.now() < end) {}\n  expect(1).toBe(1)\n}, 120_000)\n`)
     const child = spawn(BIN, ['run', 'vitest', '--cwd', 'app', 'app/slow.test.ts'], { cwd: dir, env: { ...ENV, TMPDIR: tmp }, stdio: 'ignore' })
     const closed = new Promise<number | null>(resolve => child.on('close', code => resolve(code)))
-    while (!existsSync(pidFile)) await sleep(50)
-    const worker = Number(readFileSync(pidFile, 'utf8'))
+    const worker = (await writtenPids(pidFile, 1))[0]!
     // 只给 testpace 发：跑测试的子进程收不到这个信号，要靠 testpace 转给整个进程组
     child.kill('SIGTERM')
     const code = await Promise.race([closed, sleep(10_000, 'timeout' as const, { ref: false })])

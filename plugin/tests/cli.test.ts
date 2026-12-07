@@ -6,7 +6,7 @@ import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'no
 import { join } from 'node:path'
 import { before, describe, test } from 'node:test'
 import { landings } from '../src/base/git.ts'
-import { BIN, commit, ENV, type ExtraStep, fullWithSteps, gatedRepo, globalGitConfig, type Result, runs, sampleRepo, setConfig as setConfigWith, sh, tempDir, testpace as run, withoutLayermap } from './helpers.ts'
+import { BIN, commit, ENV, type ExtraStep, fullWithSteps, gatedRepo, globalGitConfig, type Result, runs, sampleRepo, setConfig as setConfigWith, sh, tempDir, testpace as run, withoutLayermap, writtenPids } from './helpers.ts'
 
 // 没有 layermap：整组里没有按改动先跑的测试，测试一批跑完（先跑哪些测试由 full-first.test.ts 测）
 const testpace = (cwd: string, ...args: string[]) => run(cwd, args, withoutLayermap())
@@ -265,7 +265,7 @@ describe('结果的可信度', () => {
     const closed = new Promise<number | null>(resolve => child.on('close', resolve))
     for (let i = 0; i < 400 && !existsSync(pidFile); i++) await new Promise(r => setTimeout(r, 50))
     assert.ok(existsSync(pidFile), '整组的命令没起来')
-    const lingering = Number(readFileSync(pidFile, 'utf8'))
+    const lingering = (await writtenPids(pidFile, 1))[0]!
     child.kill('SIGTERM')
     assert.equal(await closed, 130)
     // 不等：testpace 说自己被中断、退出了，它起的进程就都该不在了（不然这个工作区还占着端口、测试库，下一轮会撞上）
