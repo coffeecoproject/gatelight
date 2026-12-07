@@ -59,7 +59,10 @@ export function stopCheck(input: StopInput): StopResult {
   const wakes = running?.session === input.sessionId && input.shells === true && session.background?.[repo.root] === true
   if (running && !wakes && !blocked.includes(`running:${running.id}`)) {
     blocked.push(`running:${running.id}`)
-    result.block = `${place}的整组还在跑（开始于 ${when(running.startedAt)}，已 ${duration(input.now - running.startedAt)}）。结论要等整组结果：等它结束后跑 testpace status 看结果，再收尾。`
+    const state = running.queued
+      ? `在排队，等同一个仓库里别的整组跑完再跑（开始排队于 ${when(running.startedAt)}，已排 ${duration(input.now - running.startedAt)}）`
+      : `还在跑（开始于 ${when(running.startedAt)}，已 ${duration(input.now - running.startedAt)}）`
+    result.block = `${place}的整组${state}。结论要等整组结果：等它结束后跑 testpace status 看结果，再收尾。`
   } else if (!running && last && last.startedAt + last.durationMs > (session.read?.[repo.root] ?? 0) && !blocked.includes(`unread:${last.id}`)) {
     blocked.push(`unread:${last.id}`)
     const outcome = last.result === 'pass' ? '通过' : '失败'

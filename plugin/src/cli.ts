@@ -60,6 +60,10 @@ function status(): number {
     lines.push(`当前代码（${short(tree)}）：${describeCoverage(coverageOf(ctx, config.ignore, tree, runs))}`)
 
     for (const marker of ctx.store.running().filter(m => m.worktree === ctx.root)) {
+      if (marker.queued) {
+        lines.push(`在排队：整组，等同一个仓库里别的整组跑完再跑，${started(marker)}（已排 ${duration(Date.now() - marker.startedAt)}）`)
+        continue
+      }
       const changed = marker.tree === tree ? '开始后代码没改过' : '开始后代码改过，跑完的结果不算当前代码的记录'
       lines.push(`正在跑：${marker.kind}，${started(marker)}（已 ${duration(Date.now() - marker.startedAt)}），${changed}`)
     }
