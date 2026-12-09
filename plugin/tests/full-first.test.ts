@@ -75,7 +75,7 @@ const layermapSays = (tests: LayermapCheck['tests']): LayermapCheck => ({
 })
 
 describe('整组里先跑上一轮没过的、和改动相关的测试', () => {
-  test('先跑的测试里有没过的：整组停在这里、没过，其余的测试文件不交给 files；输出说先跑的里有没过的、其余几个没跑', () => {
+  test('先跑的测试里有没过的：整组停在这里、没过，其余的测试文件不交给 files；输出说先跑的里有没过的、其余几个没轮到', () => {
     const { repo, env, calls } = flipRepo()
     const fail = env({ flip: '0,1' })
     assert.equal(testpace(repo, ['full'], fail).code, 1)
@@ -85,7 +85,7 @@ describe('整组里先跑上一轮没过的、和改动相关的测试', () => {
     assert.equal(r.code, 1, r.out)
     assert.match(r.out, new RegExp(`^整组失败：${FIRST}（上一轮没过的、这次改动相关的 1 个文件）没通过`))
     assert.match(r.out, /flip没过/)
-    assert.ok(r.out.includes(`先跑的 1 个文件里有没过的，其余 ${TEST_FILES - 1} 个没跑。`), r.out)
+    assert.ok(r.out.includes(`先跑的 1 个文件里有没过的，其余 ${TEST_FILES - 1} 个没轮到。`), r.out)
     const record = runs(repo).at(-1)!
     assert.equal(record.result, 'fail')
     assert.deepEqual(stepNames(record), [CHECK, FIRST])
@@ -190,7 +190,8 @@ describe('整组里先跑上一轮没过的、和改动相关的测试', () => {
       // 先跑那批是 flip、other：flip 又没过，other 过了
       const fail = { flip: '0,1', other: '0' }
       const stopped = stopFirst(flip, fail, ['tests/other.test.mjs'])
-      assert.ok(stopped.out.includes('先跑的 2 个文件里有没过的，其余 3 个没跑。修好后整组从头跑，没过的还排在最前面。'), stopped.out)
+      assert.ok(stopped.out.includes('先跑的 2 个文件里有没过的，其余 3 个没轮到。'), stopped.out)
+      assert.doesNotMatch(stopped.out, /修好后整组从头跑/)
       assert.ok(
         stopped.out.includes('\n代码不改再跑一次 testpace full，只跑：先跑的测试（只重跑上一轮没过的 1 个测试）、全部测试（上一轮没跑到的其余 3 个文件）；别的在这份代码上已经过了。'),
         stopped.out,
@@ -249,6 +250,27 @@ describe('整组里先跑上一轮没过的、和改动相关的测试', () => {
       assert.equal(record.rerunOf, undefined)
       assert.deepEqual(stepNames(record), [CHECK, FIRST, ALL])
       assert.deepEqual([calls('flip'), calls('watch')], [4, 2])
+    })
+
+    test('只重跑的那一轮停在重跑没过的那段：记下又没过的测试和没交给 files 的其余文件，给出 --unverified', () => {
+      const flip = flipRepo()
+      const { repo, env } = flip
+      const fail = { flip: '0,1,2' }
+      stopFirst(flip, fail)
+
+      const third = testpace(repo, ['full'], env(fail))
+      assert.equal(third.code, 1, third.out)
+      const record = runs(repo).at(-1)!
+      assert.ok(record.rerunOf, '只重跑')
+      assert.deepEqual(stepNames(record), [FIRST])
+      assert.deepEqual([...(record.unverified as string[])].sort(), [
+        'tests/flip.test.mjs:5',
+        'tests/format.test.mjs',
+        'tests/other.test.mjs',
+        'tests/price.test.mjs',
+        'tests/watch.test.mjs',
+      ])
+      assert.ok(third.out.includes(`testpace files --unverified ${record.id}`), third.out)
     })
 
     test('重跑的都过了、没过的是这一轮头一回跑的其余文件里的：整组没过，说代码不改再跑只重跑它；再跑只把它（文件:行号）交给 files，过了算整组通过', () => {
@@ -328,5 +350,37 @@ describe('整组里先跑上一轮没过的、和改动相关的测试', () => {
     assert.deepEqual(stepNames(runs(repo).at(-1)!), [CHECK, FIRST])
     assert.deepEqual(runs(repo).at(-1)!.notRun, ['tests/empty.test.mjs'])
     assert.match(r.out, /这些一条结果都没交回：tests\/empty\.test\.mjs。/)
+  })
+
+  test('整组停在先跑的测试那段：记下没过的测试和没轮到的其余文件，给出 --unverified；用它补跑，正好把这些交给 files', () => {
+    const { repo, env, calls } = flipRepo()
+    const fail = env({ flip: '0,1' })
+    assert.equal(testpace(repo, ['full'], fail).code, 1)
+    changeCode(repo)
+
+    const r = testpace(repo, ['full'], fail)
+    assert.equal(r.code, 1, r.out)
+    const record = runs(repo).at(-1)!
+    assert.deepEqual(stepNames(record), [CHECK, FIRST])
+    const unverified = ['tests/flip.test.mjs:5', 'tests/format.test.mjs', 'tests/other.test.mjs', 'tests/price.test.mjs', 'tests/watch.test.mjs']
+    assert.deepEqual([...(record.unverified as string[])].sort(), unverified)
+    assert.ok(r.out.includes(`testpace files --unverified ${record.id}`), r.out)
+
+    const again = testpace(repo, ['files', '--unverified', String(record.id)], fail)
+    assert.equal(again.code, 0, again.out)
+    assert.deepEqual([...(runs(repo).at(-1)!.files as string[])].sort(), unverified)
+    assert.deepEqual([calls('flip'), calls('other'), calls('watch')], [3, 2, 2])
+  })
+
+  test('整组停在测试之前的检查（full 命令）：不记没验证到的测试，不提 --unverified', () => {
+    const repo = sampleRepo()
+    setConfig(repo, { full: 'node -e "process.exit(1)"' })
+    const { env } = flipRepo(repo)
+    const r = testpace(repo, ['full'], env({ flip: '0' }))
+    assert.equal(r.code, 1, r.out)
+    const record = runs(repo).at(-1)!
+    assert.deepEqual(stepNames(record), [CHECK])
+    assert.equal(record.unverified, undefined)
+    assert.doesNotMatch(r.out, /--unverified/)
   })
 })

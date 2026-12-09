@@ -14,7 +14,22 @@ import { measureSlowdown } from './durations.ts'
 import { askLayermap } from './focused.ts'
 import type { PaceRun } from './record.ts'
 import { FIRST_STEP, FULL_STEP, TESTS_STEP } from './report.ts'
-import { describeTests, failedTests, failureExcuse, noteResults, reached, readResults, RESULTS_ENV, resultsFile, unclearFailures, unreported, unreportedText, wholeFiles } from './results.ts'
+import {
+  describeTests,
+  failedTests,
+  failureExcuse,
+  noteResults,
+  reached,
+  readResults,
+  RESULTS_ENV,
+  resultsFile,
+  unclearFailures,
+  unreported,
+  unreportedText,
+  unverifiedNote,
+  unverifiedTargets,
+  wholeFiles,
+} from './results.ts'
 import { testKey } from './testlist.ts'
 import { findTests, testMatcher } from './tests.ts'
 
@@ -50,7 +65,8 @@ export function fullPart(repo: Repo, checksOnly?: boolean): FullPart | { problem
       const silent = unreported(handed, results)
       const text = unreportedText(files, silent, reached(results).length, failedStep !== undefined)
       const slowdown = measureSlowdown(repo.store, 'full', results, handed === tests && silent.length === 0)
-      const stopped = failedStep === FIRST_STEP ? [`先跑的 ${first.length} 个文件里有没过的，其余 ${rest.length} 个没跑。修好后整组从头跑，没过的还排在最前面。`] : []
+      const stopped = failedStep === FIRST_STEP ? [`先跑的 ${first.length} 个文件里有没过的，其余 ${rest.length} 个没轮到。`] : []
+      const unverified = failedStep === FIRST_STEP || failedStep === TESTS_STEP ? unverifiedTargets(results, silent, failedStep === FIRST_STEP ? rest : []) : []
       return {
         fields: {
           tests: tests.length,
@@ -59,12 +75,14 @@ export function fullPart(repo: Repo, checksOnly?: boolean): FullPart | { problem
           ...(slowdown === undefined ? {} : { slowdown }),
           ...(silent.length > 0 ? { notRun: silent } : {}),
           ...(failedStep === FIRST_STEP ? { rest } : {}),
+          ...(unverified.length > 0 ? { unverified } : {}),
         },
         problems: failedStep === undefined && text ? [text] : [],
         notes: (record, before) => [
           ...(failedStep !== undefined && text ? [text] : []),
           ...stopped,
           ...noteResults(repo, { record: record as PaceRun, results, before: before as PaceRun[], whole: tests }),
+          ...[unverifiedNote(record as PaceRun)].filter(note => note !== undefined),
         ],
       }
     },
@@ -124,18 +142,21 @@ function rerunFailed(repo: Repo, previous: PaceRun, files: string, env: Record<s
       const problems: string[] = []
       if (failedStep === undefined && text) problems.push(text)
       if (failedStep === undefined && missed.length) problems.push(`上一轮没过的这些测试这次没交回通过的结果：${describeTests(missed)}。`)
+      const unverified = failedStep === undefined ? [] : unverifiedTargets(results, silent, failedStep === FIRST_STEP ? rest : [])
       return {
         fields: {
           files: handed,
           ...(results.length > 0 ? { failed: failedTests(results) } : {}),
           ...(unclearFailures(results) ? { unclearFailures: true } : {}),
           ...(silent.length > 0 ? { notRun: silent } : {}),
+          ...(unverified.length > 0 ? { unverified } : {}),
         },
         problems,
         notes: (record, before) => [
           ...(failedStep !== undefined && text ? [text] : []),
           ...(failedStep === undefined && problems.length === 0 ? [`重跑过了的：${describeTests(failed)}。上一轮没过那次的日志：${previous.log}`] : []),
           ...noteResults(repo, { record: record as PaceRun, results, before: before as PaceRun[], whole: wholeFiles(handed) }),
+          ...[unverifiedNote(record as PaceRun)].filter(note => note !== undefined),
         ],
       }
     },

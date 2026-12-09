@@ -30,9 +30,10 @@ import { findTests } from './pace/tests.ts'
 
 const USAGE = `用法：
   testpace focused [--base REF]  改完先跑：fast，再跑 layermap 选出的相关测试。默认对比和默认分支的分叉点；在默认分支上选测靠不住时建议跑整组
-  testpace files [--repeat N] PATH[:行号]...
+  testpace files [--repeat N] [--unverified 运行编号] PATH[:行号]...
                                  只跑给定的测试文件（testpace.json 的 files）；文件:行号 只跑那一行的测试，比如重跑失败的测试。
                                  --repeat N 连跑 N 次、没过就停：造出时好时坏的测试的失败，或修好后连跑 3 次证明
+                                 --unverified 运行编号：加上那次停下的运行（整组、files）里没验证到的测试：没过的、没跑到的、没轮到的
   testpace checks                只跑整组里测试以外的检查（接入了的 modwall check、testcraft checklist、codekeep check，和 full），一段没过就停。
                                  合并前在分支上先跑，几秒到一分钟有结论；不留记录，不算整组通过
   testpace full                  跑整组：接入了的检查（modwall check、testcraft checklist、codekeep check）、full（测试以外的检查），再把 tests 规则找到的全部测试交给 files，
