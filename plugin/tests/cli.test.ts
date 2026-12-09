@@ -579,17 +579,27 @@ describe('整组跑完核对：交给 files 的每个测试文件都交回了结
     assert.doesNotMatch(readFileSync(runs(repo).at(-1)!.log as string, 'utf8'), /跑完核对没通过/)
   })
 
-  test('全部测试那一段没过、有的文件交回了结果（分批跑，一批没过后面的不跑）：照样点名没交回的文件，提醒修好后一起再跑；记录里有 notRun', () => {
+  test('全部测试那一段没过、有的文件交回了结果（分批跑，一批没过后面的不跑）：照样点名没交回的文件；记录里有 notRun', () => {
     const repo = withFiles('f() { for t; do testpace run node-test "$t" || return 1; done; }; f')
     writeFileSync(join(repo, 'src', 'format.mjs'), 'export function yuan(amount) {\n  return `¥${amount}`\n}\n')
     const r = testpace(repo, 'full')
     assert.equal(r.code, 1, r.out)
     assert.match(r.out, /^整组失败：全部测试（2 个文件）没通过（退出码 1）/)
-    assert.match(r.out, /\n交给 files 命令（.+）的测试文件里，这些一条结果都没交回：tests\/price\.test\.mjs。这次没验证到它们.*修好后用 testpace files 把没过的和这些一起再跑一遍。/)
+    assert.match(r.out, /\n交给 files 命令（.+）的测试文件里，这些一条结果都没交回：tests\/price\.test\.mjs。这次没验证到它们：上面的输出没说原因的，多半是跑到一半停了（比如分批跑，一批没过后面的就不跑）。\n/)
     assert.doesNotMatch(r.out, /跑完核对没通过/)
     const record = runs(repo).at(-1)!
     assert.equal(record.result, 'fail')
     assert.deepEqual(record.notRun, ['tests/price.test.mjs'])
+  })
+
+  test('全部测试那一段没过：记下没验证到的——没过的测试（文件:行号）和一条结果都没交回的文件，给出 --unverified', () => {
+    const repo = withFiles('f() { for t; do testpace run node-test "$t" || return 1; done; }; f')
+    writeFileSync(join(repo, 'src', 'format.mjs'), 'export function yuan(amount) {\n  return `¥${amount}`\n}\n')
+    const r = testpace(repo, 'full')
+    assert.equal(r.code, 1, r.out)
+    const record = runs(repo).at(-1)!
+    assert.deepEqual(record.unverified, ['tests/format.test.mjs:5', 'tests/price.test.mjs'])
+    assert.ok(r.out.includes(`testpace files --unverified ${record.id}`), r.out)
   })
 })
 

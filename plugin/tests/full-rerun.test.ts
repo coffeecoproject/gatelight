@@ -125,6 +125,17 @@ describe('整组只重跑上一轮没过的测试', () => {
     assert.equal(calls('旁观'), 2)
   })
 
+  test('只重跑的那一轮停在全部测试那段：记下的没验证到的只有又没过的测试，不提 --unverified', () => {
+    const { repo, env } = flipRepo('0,1')
+    assert.equal(testpace(repo, ['full'], env).code, 1)
+    const second = testpace(repo, ['full'], env)
+    assert.equal(second.code, 1, second.out)
+    const record = runs(repo).at(-1)!
+    assert.ok(record.rerunOf, '只重跑')
+    assert.deepEqual(record.unverified, TARGETS)
+    assert.doesNotMatch(second.out, /--unverified/)
+  })
+
   test('只重跑时过了的测试：认作时好时坏、记进名单，点名说两次跑法不一样', () => {
     const { repo, env } = flipRepo('0')
     testpace(repo, ['full'], env)

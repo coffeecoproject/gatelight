@@ -1,7 +1,7 @@
 // testpace focused 和 testpace files：用一个假的 layermap 命令决定选出哪些测试。
 
 import assert from 'node:assert/strict'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, test } from 'node:test'
 import { BRANCH_CAP, DATA_CAP, fullReasons, type LayermapCheck, NEARBY_RANK, outsideNote, parseCheck, select, unreadDataNote } from '../src/pace/focused.ts'
@@ -873,20 +873,22 @@ describe('testpace files', () => {
   })
 })
 
+/** 示例项目，files 换成 command（在默认分支上提交，是项目本来就这样配）。 */
+const withFiles = (command: string): string => {
+  const repo = sampleRepo()
+  setConfig(repo, { files: command })
+  commit(repo, '配置')
+  return repo
+}
+/** 只有路径里带 format 的经 testpace run 跑（交回结果），别的去掉行号直接 node --test 跑（不交）。 */
+const ONLY_FORMAT = 'f() { for t; do case "$t" in *format*) testpace run node-test "$t" ;; *) node --test "${t%%:*}" ;; esac || return 1; done; }; f'
+/** 分批跑，一批没过后面的就不跑。 */
+const BATCHES = 'f() { for t; do testpace run node-test "$t" || return 1; done; }; f'
+/** 弄坏 format：tests/format.test.mjs 第 5 行的测试没过。 */
+const breakFormat = (repo: string): void => writeFileSync(join(repo, 'src', 'format.mjs'), 'export function yuan(amount) {\n  return `¥${amount}`\n}\n')
+
 describe('files、focused 跑完核对：交给 files 的每个测试文件都交回了结果', () => {
-  /** 示例项目，files 换成 command（在默认分支上提交，是项目本来就这样配）。 */
-  const withFiles = (command: string): string => {
-    const repo = sampleRepo()
-    setConfig(repo, { files: command })
-    commit(repo, '配置')
-    return repo
-  }
-  /** 只有路径里带 format 的经 testpace run 跑（交回结果），别的去掉行号直接 node --test 跑（不交）。 */
-  const ONLY_FORMAT = 'f() { for t; do case "$t" in *format*) testpace run node-test "$t" ;; *) node --test "${t%%:*}" ;; esac || return 1; done; }; f'
-  /** 分批跑，一批没过后面的就不跑。 */
-  const BATCHES = 'f() { for t; do testpace run node-test "$t" || return 1; done; }; f'
   const HOW = /经 testpace run 跑（它会交回结果）；别的跑法自己往环境变量 TESTPACE_RESULTS 给的文件里/
-  const breakFormat = (repo: string): void => writeFileSync(join(repo, 'src', 'format.mjs'), 'export function yuan(amount) {\n  return `¥${amount}`\n}\n')
 
   test('files 命令通过、有测试文件一条结果都没交回：这次算没过，点名这些文件（相对仓库根目录），说怎么交结果，记录里有 notRun', () => {
     const repo = withFiles(ONLY_FORMAT)
@@ -920,13 +922,13 @@ describe('files、focused 跑完核对：交给 files 的每个测试文件都�
     assert.deepEqual([record.exitCode, record.result, record.notRun], [0, 'fail', ['tests/price.test.mjs']])
   })
 
-  test('files 命令没过、有的文件交回了结果有的没有（分批跑，一批没过后面的不跑）：照常算没过，另外点名没交回的，提醒修好后一起再跑', () => {
+  test('files 命令没过、有的文件交回了结果有的没有（分批跑，一批没过后面的不跑）：照常算没过，另外点名没交回的', () => {
     const repo = withFiles(BATCHES)
     breakFormat(repo)
     const r = testpace(repo, ['files', 'tests/format.test.mjs', 'tests/price.test.mjs'])
     assert.equal(r.code, 1, r.out)
     assert.match(r.out, /^2 个测试文件失败（退出码 1）· 用时 \d+秒\n--- 输出节选 ---\n/)
-    assert.match(r.out, /\n交给 files 命令（.+）的测试文件里，这些一条结果都没交回：tests\/price\.test\.mjs。这次没验证到它们.*修好后用 testpace files 把没过的和这些一起再跑一遍。/)
+    assert.match(r.out, /\n交给 files 命令（.+）的测试文件里，这些一条结果都没交回：tests\/price\.test\.mjs。这次没验证到它们：上面的输出没说原因的，多半是跑到一半停了（比如分批跑，一批没过后面的就不跑）。\n/)
     const record = runs(repo).at(-1)!
     assert.equal(record.result, 'fail')
     assert.deepEqual(record.notRun, ['tests/price.test.mjs'])
@@ -957,5 +959,126 @@ describe('files、focused 跑完核对：交给 files 的每个测试文件都�
     assert.doesNotMatch(r.out, /相关测试通过/)
     const record = runs(repo).at(-1)!
     assert.deepEqual([record.kind, record.exitCode, record.result, record.notRun], ['files', 0, 'fail', ['tests/price.test.mjs']])
+  })
+})
+
+describe('files 没过时记下没验证到的测试，testpace files --unverified 一起补跑', () => {
+  /** 记录里这次没验证到的测试。 */
+  const unverified = (repo: string): unknown => runs(repo).at(-1)!.unverified
+
+  test('命令没过、有结果交回：记下没过的测试（文件:行号）和一条结果都没交回的文件', () => {
+    const repo = withFiles(BATCHES)
+    breakFormat(repo)
+    assert.equal(testpace(repo, ['files', 'tests/format.test.mjs', 'tests/price.test.mjs']).code, 1)
+    assert.deepEqual(unverified(repo), ['tests/format.test.mjs:5', 'tests/price.test.mjs'])
+  })
+
+  test('没过的测试没有行号的记文件；只有没过的、没有别的没验证到的，不提 --unverified', () => {
+    // 示例项目自己的 files 交回结果时不带行号
+    const repo = sampleRepo()
+    breakFormat(repo)
+    const r = testpace(repo, ['files', 'tests/format.test.mjs', 'tests/price.test.mjs'])
+    assert.equal(r.code, 1, r.out)
+    assert.deepEqual(unverified(repo), ['tests/format.test.mjs'])
+    assert.doesNotMatch(r.out, /--unverified/)
+  })
+
+  test('同名分不清的没过测试：记它所在的整个文件，不再单列这个文件里别的没过的测试', () => {
+    const repo = withFiles('testpace run node-test')
+    writeFileSync(
+      join(repo, 'tests', 'twins.test.mjs'),
+      "import { test } from 'node:test'\nimport assert from 'node:assert/strict'\ntest('同名', () => {})\ntest('同名', () => assert.equal(1, 2))\ntest('另一个', () => assert.equal(1, 2))\n",
+    )
+    assert.equal(testpace(repo, ['files', 'tests/twins.test.mjs', 'tests/price.test.mjs']).code, 1)
+    assert.deepEqual(runs(repo).at(-1)!.failed, [{ file: 'tests/twins.test.mjs', line: 5, name: '另一个' }])
+    assert.deepEqual(unverified(repo), ['tests/twins.test.mjs'])
+  })
+
+  test('命令没过、一个结果都没交回（多半是命令自己没起来）：不记没验证到的测试，不提 --unverified', () => {
+    const repo = withFiles('node --test')
+    breakFormat(repo)
+    const r = testpace(repo, ['files', 'tests/format.test.mjs', 'tests/price.test.mjs'])
+    assert.equal(r.code, 1, r.out)
+    assert.equal(unverified(repo), undefined)
+    assert.doesNotMatch(r.out, /--unverified/)
+  })
+
+  test('命令通过的不记：都过了的，命令通过、跑完核对出有文件没交回结果的', () => {
+    const passed = sampleRepo()
+    assert.equal(testpace(passed, ['files', 'tests/price.test.mjs']).code, 0)
+    assert.equal(unverified(passed), undefined)
+    const silent = withFiles(ONLY_FORMAT)
+    const r = testpace(silent, ['files', 'tests/format.test.mjs', 'tests/price.test.mjs'])
+    assert.equal(r.code, 1, r.out)
+    assert.deepEqual(runs(silent).at(-1)!.notRun, ['tests/price.test.mjs'])
+    assert.equal(unverified(silent), undefined)
+  })
+
+  /** 分批跑的项目：format 没过、price 没轮到，停下；返回那次运行的编号，format 已修好。 */
+  const stopped = (): { repo: string; id: string } => {
+    const repo = withFiles(BATCHES)
+    breakFormat(repo)
+    const r = testpace(repo, ['files', 'tests/format.test.mjs', 'tests/price.test.mjs'])
+    assert.equal(r.code, 1, r.out)
+    const id = String(runs(repo).at(-1)!.id)
+    assert.ok(r.out.includes(`testpace files --unverified ${id}`), r.out)
+    sh(repo, 'git checkout -- src/format.mjs')
+    return { repo, id }
+  }
+
+  test('--unverified 编号：那次没验证到的测试和同时给的路径（按当前目录算）一起交给 files，去掉重复的；可以和 --repeat 一起用', () => {
+    const { repo, id } = stopped()
+    const before = runs(repo).length
+    const r = testpace(join(repo, 'tests'), ['files', '--repeat', '2', 'price.test.mjs', '--unverified', id])
+    assert.equal(r.code, 0, r.out)
+    assert.match(r.out, /^2 处测试连跑 2 次都通过/)
+    assert.deepEqual(
+      runs(repo).slice(before).map(run => [run.files, run.repeat]),
+      [1, 2].map(index => [['tests/format.test.mjs:5', 'tests/price.test.mjs'], { index, of: 2 }]),
+    )
+  })
+
+  test('--unverified 编号：那次记下的测试文件现在删掉了的不交给 files；全删了、又没给别的路径，报错不跑', () => {
+    const { repo, id } = stopped()
+    rmSync(join(repo, 'tests', 'price.test.mjs'))
+    const r = testpace(repo, ['files', '--unverified', id])
+    assert.equal(r.code, 0, r.out)
+    assert.deepEqual(runs(repo).at(-1)!.files, ['tests/format.test.mjs:5'])
+
+    rmSync(join(repo, 'tests', 'format.test.mjs'))
+    const before = runs(repo).length
+    const none = testpace(repo, ['files', '--unverified', id])
+    assert.equal(none.code, 2, none.out)
+    assert.match(none.out, new RegExp(`${id} 那次没验证到的测试文件都已经删掉了。`))
+    assert.equal(runs(repo).length, before)
+  })
+
+  test('--unverified 找不到编号、那次运行没有没验证到的、后面没跟编号：用法错误，不跑', () => {
+    const repo = sampleRepo()
+    assert.equal(testpace(repo, ['files', 'tests/price.test.mjs']).code, 0)
+    const passed = String(runs(repo).at(-1)!.id)
+    const before = runs(repo).length
+
+    const unknown = testpace(repo, ['files', '--unverified', 'nope', 'tests/price.test.mjs'])
+    assert.equal(unknown.code, 2, unknown.out)
+    assert.match(unknown.out, /找不到编号是 nope 的运行记录。/)
+    const nothing = testpace(repo, ['files', '--unverified', passed, 'tests/price.test.mjs'])
+    assert.equal(nothing.code, 2, nothing.out)
+    assert.match(nothing.out, new RegExp(`${passed} 这次运行没有没验证到的测试。`))
+    const bare = testpace(repo, ['files', 'tests/price.test.mjs', '--unverified'])
+    assert.equal(bare.code, 2, bare.out)
+    assert.match(bare.out, /--unverified 要跟一个运行编号/)
+    assert.equal(runs(repo).length, before)
+  })
+
+  test('--unverified 按编号取记录：在同一个仓库的别的 worktree 里也能补跑（批量合并时整组在别的工作区跑）', () => {
+    const { repo, id } = stopped()
+    const other = join(tempDir('testpace-wt-'), 'wt')
+    sh(repo, `git worktree add -q -b fix '${other}'`)
+    const r = testpace(other, ['files', '--unverified', id])
+    assert.equal(r.code, 0, r.out)
+    const record = runs(repo).at(-1)!
+    assert.deepEqual([record.files, record.result], [['tests/format.test.mjs:5', 'tests/price.test.mjs'], 'pass'])
+    assert.ok(String(record.worktree).endsWith('/wt'), String(record.worktree))
   })
 })

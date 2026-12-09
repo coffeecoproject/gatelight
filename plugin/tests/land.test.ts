@@ -218,7 +218,7 @@ describe('testpace land：一个分支自己合', () => {
       const out = bad.out()
       assert.match(out, /^没合：分支 bad（[0-9a-f]{10}）合上 main 后整组没过，只重跑没过的测试也没过。$/m)
       assert.match(out, /^整组失败：全部测试（只重跑上一轮没过的 1 个测试）没通过/m)
-      assert.match(out, /提交后再跑 testpace land。$/m)
+      assert.match(out, /^回到这个分支，找到原因修好（不要在合并分支上改）；上面给了 testpace files --unverified 的，用它把这次没验证到的一起跑过，提交后再跑 testpace land。$/m)
       assert.equal(w.mainCommit(), main)
       assert.equal(runs(w.repo).length, 2, '跑了整组、又只重跑了没过的')
 

@@ -312,7 +312,7 @@ function failedText(entry: Entry, main: string, batch: Entry[], outcome: FullOut
   return [
     `没合：分支 ${entry.branch}（${short(entry.commit)}）合上 ${main} 后整组没过，只重跑没过的测试也没过。${found}`,
     outcome.text,
-    '回到这个分支，用 testpace files 跑没过的测试、找到原因修好（不要在合并分支上改），提交后再跑 testpace land。',
+    '回到这个分支，找到原因修好（不要在合并分支上改）；上面给了 testpace files --unverified 的，用它把这次没验证到的一起跑过，提交后再跑 testpace land。',
   ].join('\n')
 }
 

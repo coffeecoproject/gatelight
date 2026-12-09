@@ -123,6 +123,31 @@ export function failedTests(results: TestResult[]): FailedTest[] {
     .map(test => ({ file: test.file, ...(test.line === undefined ? {} : { line: test.line }), name: test.name, ...(test.timedOut ? { timedOut: true as const } : {}) }))
 }
 
+/**
+ * 一次停下的运行里没验证到的测试，写成交给 files 的样子（文件，或 文件:行号）：没过的、选中了却没跑到的、
+ * 没交回结果的文件，和没交给 files 的其余文件（rest）。同名分不清的没过的测试给整个文件。
+ * 一个结果都没交回的，核对不了跑到了哪些（多半是命令自己没起来），不算。
+ */
+export function unverifiedTargets(results: TestResult[], silent: readonly string[], rest: readonly string[]): string[] {
+  if (reached(results).length === 0) return []
+  const failed = failedTests(results)
+  const named = new Set(failed.map(testKey))
+  const unclear = results.filter(test => test.status === 'failed' && !named.has(testKey(test))).map(test => test.file)
+  const whole = new Set([...unclear, ...silent, ...rest])
+  const located = [...failed, ...distinct(results).filter(test => test.status === 'notrun')]
+    .filter(test => !whole.has(test.file))
+    .map(test => (test.line === undefined ? test.file : `${test.file}:${test.line}`))
+  return [...new Set([...located, ...whole])]
+}
+
+/** 只重跑没过的，其余的要等下一次整组才验证：合并时整组没过就要再合一轮，大的项目一轮一个多小时。 */
+export function unverifiedNote(run: PaceRun): string | undefined {
+  const failed = new Set((run.failed ?? []).map(test => (test.line === undefined ? test.file : `${test.file}:${test.line}`)))
+  const others = (run.unverified ?? []).filter(target => !failed.has(target)).length
+  if (others === 0) return undefined
+  return `除了没过的，这次还有 ${others} 处没验证到（没跑到、没交回结果或没轮到的）。修好后用 testpace files --unverified ${run.id} 把它们和没过的一起跑一遍，不要只重跑没过的：剩下的要等下一次整组才验证，那里再有没过的，又要多跑一整轮。`
+}
+
 /** 这个测试在这次运行里是机器忙（busyCause）时超时没过的。 */
 function busyTimeout(run: PaceRun, test: TestId): boolean {
   return busyCause(run) !== undefined && (run.failed ?? []).some(other => other.timedOut === true && testKey(other) === testKey(test))
@@ -222,7 +247,7 @@ export function unreportedText(files: string, silent: readonly string[], results
   if (results === 0) return `files 命令（${files}）跑完，一个测试结果都没交回，核对不了跑到了哪些测试。${how}。`
   const named = silent.slice(0, NAMED).join('、') + (silent.length > NAMED ? ` 等 ${silent.length} 个` : '')
   const head = `交给 files 命令（${files}）的测试文件里，这些一条结果都没交回：${named}。`
-  if (failed) return `${head}这次没验证到它们：上面的输出没说原因的，多半是跑到一半停了（比如分批跑，一批没过后面的就不跑）。修好后用 testpace files 把没过的和这些一起再跑一遍。`
+  if (failed) return `${head}这次没验证到它们：上面的输出没说原因的，多半是跑到一半停了（比如分批跑，一批没过后面的就不跑）。`
   return `${head}可能是 files 的脚本没把它们交给测试框架、被框架的配置排除了，或跑它们的那一路没交结果。${how}。`
 }
 
@@ -258,7 +283,7 @@ export function noteResults(repo: Repo, input: ResultsInput): string[] {
   // 选中了却没跑到的（Playwright 的 serial 模式里前面的没过，后面的不跑）：只重跑没过的那一行，它们还是不跑
   const unreached = results.filter(test => test.status === 'notrun')
   if (unreached.length > 0) {
-    notes.push(`这些测试没跑到（同一组里前面有测试没过，框架没接着跑）：${describeTests(unreached)}。这次没验证到它们：修好后用 testpace files 把没过的和它们（文件:行号）一起再跑一遍。`)
+    notes.push(`这些测试没跑到（同一组里前面有测试没过，框架没接着跑）：${describeTests(unreached)}。这次没验证到它们。`)
   }
 
   // 大面积没过的、机器忙时超时没过的：不当没过的测试一个个查，之后过了也不算时好时坏

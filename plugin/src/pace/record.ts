@@ -6,7 +6,21 @@ import { currentBranch, headCommit, workTreeId } from '../base/git.ts'
 import type { RunMarker, RunRecord, Store } from '../base/store.ts'
 import type { CommandKey } from './config.ts'
 import { measureSlowdown } from './durations.ts'
-import { type FailedTest, failedTests, noteResults, reached, readResults, RESULTS_ENV, resultsFile, type TestResult, unreported, unreportedText, wholeFiles } from './results.ts'
+import {
+  type FailedTest,
+  failedTests,
+  noteResults,
+  reached,
+  readResults,
+  RESULTS_ENV,
+  resultsFile,
+  type TestResult,
+  unreported,
+  unreportedText,
+  unverifiedNote,
+  unverifiedTargets,
+  wholeFiles,
+} from './results.ts'
 
 /** 这个模块跑的命令的记录：fast、files，和整组（full，底座跑的，带着这个模块加的字段）。 */
 export interface PaceRun extends RunRecord {
@@ -25,6 +39,8 @@ export interface PaceRun extends RunRecord {
   notRun?: string[]
   /** 整组停在先跑的测试那段时，没交给 files 的其余测试文件：同一份代码再跑整组时只重跑没过的，再跑上它们。 */
   rest?: string[]
+  /** 测试没过、停下的运行里没验证到的测试（results.ts 的 unverifiedTargets）：testpace files --unverified 跑它们。 */
+  unverified?: string[]
   /** testpace files --repeat 连跑的第几次（从 1 起）、共几次。 */
   repeat?: { index: number; of: number }
 }
@@ -66,6 +82,7 @@ export async function runRecorded(
     const failed = failedTests(results)
     const silent = kind === 'files' && !execution.interrupted ? unreported(args, results) : []
     const unreached = unreportedText(command, silent, reached(results).length, execution.exitCode !== 0)
+    const unverified = execution.exitCode !== 0 ? unverifiedTargets(results, silent, []) : []
     const slowdown = measureSlowdown(repo.store, kind, results)
     const record: PaceRun = {
       id,
@@ -84,6 +101,7 @@ export async function runRecorded(
       ...(results.length > 0 ? { failed } : {}),
       ...(slowdown === undefined ? {} : { slowdown }),
       ...(silent.length > 0 ? { notRun: silent } : {}),
+      ...(unverified.length > 0 ? { unverified } : {}),
       ...(options.repeat ? { repeat: options.repeat } : {}),
       ...runner(),
       log,
@@ -91,7 +109,12 @@ export async function runRecorded(
     if (execution.interrupted) return { record, execution, results, notes: [] }
     const before = paceRuns(repo.store)
     repo.store.appendRun(record)
-    const notes = [...(unreached ? [unreached] : []), ...noteResults(repo, { record, results, before, whole: wholeFiles(args), ...(options.passedEarlier ? { passedEarlier: options.passedEarlier } : {}) })]
+    const verify = unverifiedNote(record)
+    const notes = [
+      ...(unreached ? [unreached] : []),
+      ...noteResults(repo, { record, results, before, whole: wholeFiles(args), ...(options.passedEarlier ? { passedEarlier: options.passedEarlier } : {}) }),
+      ...(verify ? [verify] : []),
+    ]
     return { record, execution, results, notes }
   } finally {
     file.dispose()

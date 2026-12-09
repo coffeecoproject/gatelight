@@ -1,7 +1,7 @@
 // "跑测试"的命令：focused、files、report、verify、run。命令行入口（src/cli.ts）分发到这里。
 
 import { existsSync, readFileSync, statSync } from 'node:fs'
-import { relative, resolve } from 'node:path'
+import { join, relative, resolve } from 'node:path'
 import { context } from '../base/commands.ts'
 import { CONTRACT_FILE } from '../base/contract.ts'
 import { EXIT } from '../base/exit.ts'
@@ -19,7 +19,7 @@ import { nodeTest } from './run/node-test.ts'
 import { playwright } from './run/playwright.ts'
 import { type Framework, runFramework } from './run/runner.ts'
 import { vitest } from './run/vitest.ts'
-import { flakyTests, LOCATED, testKey } from './testlist.ts'
+import { flakyTests, LOCATED, testFile, testKey } from './testlist.ts'
 import { findTests, testMatcher } from './tests.ts'
 import { verifyFiles } from './verify.ts'
 
@@ -125,7 +125,18 @@ export async function files(argv: string[], usage: string): Promise<number> {
       return EXIT.usage
     }
   }
-  if (paths.length === 0) {
+  // --unverified 运行编号：加上那次停下的运行里没验证到的测试（record.ts 的 unverified）
+  let from: string | undefined
+  const marked = paths.indexOf('--unverified')
+  if (marked >= 0) {
+    from = paths[marked + 1]
+    paths = [...paths.slice(0, marked), ...paths.slice(marked + 2)]
+    if (!from) {
+      console.error('--unverified 要跟一个运行编号（停下的那次运行的输出里给了）')
+      return EXIT.usage
+    }
+  }
+  if (paths.length === 0 && from === undefined) {
     console.error(usage)
     return EXIT.usage
   }
@@ -136,12 +147,27 @@ export async function files(argv: string[], usage: string): Promise<number> {
     console.error(`没法跑测试文件：${problems.join('；')}`)
     return EXIT.usage
   }
+  const carried: string[] = []
+  if (from !== undefined) {
+    const run = paceRuns(ctx.store).find(record => record.id === from)
+    if (!run?.unverified?.length) {
+      console.error(run ? `${from} 这次运行没有没验证到的测试。` : `找不到编号是 ${from} 的运行记录。`)
+      return EXIT.usage
+    }
+    // 修的时候删掉的测试文件不再交给 files：files 对不存在的文件要报失败
+    carried.push(...run.unverified.filter(target => existsSync(join(ctx.root, testFile(target)))))
+  }
   const tree = workTreeId(ctx.root)
-  // 路径按当前目录算，交给项目命令时换成相对仓库根目录（项目命令在根目录跑）；文件:行号 的行号原样带上
-  const targets = paths.map(path => {
+  // 路径按当前目录算，交给项目命令时换成相对仓库根目录（项目命令在根目录跑）；文件:行号 的行号原样带上。记录里的已经是相对根目录的
+  const given = paths.map(path => {
     const location = LOCATED.exec(path)?.[0] ?? ''
     return relative(ctx.root, resolve(path.slice(0, path.length - location.length))) + location
   })
+  const targets = [...new Set([...carried, ...given])]
+  if (targets.length === 0) {
+    console.error(`${from} 那次没验证到的测试文件都已经删掉了。`)
+    return EXIT.usage
+  }
   // 文件:行号 只跑那一行的测试
   const what = targets.some(target => LOCATED.test(target)) ? `${targets.length} 处测试` : `${targets.length} 个测试文件`
   const notes: string[] = []

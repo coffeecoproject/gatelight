@@ -189,15 +189,39 @@ describe('由 testpace files、整组起的 Playwright：选中了却没跑到�
     return repo
   }
 
-  test('testpace files：点名没跑到的测试（文件:行号 和名字），说修好后用 testpace files 把没过的和它们一起再跑；文件里有跑到的测试，这个文件算交回了结果', () => {
+  test('testpace files：点名没跑到的测试（文件:行号 和名字）；文件里有跑到的测试，这个文件算交回了结果', () => {
     const repo = project()
     const r = testpace(repo, ['files', 'e2e/tests/serial.spec.mjs'], env)
     assert.equal(r.code, 1, r.out)
-    assert.match(r.out, /这些测试没跑到（[^）]+）：e2e\/tests\/serial\.spec\.mjs:4 「后面的」。这次没验证到它们：修好后用 testpace files 把没过的和它们（文件:行号）一起再跑一遍。/)
+    assert.match(r.out, /这些测试没跑到（[^）]+）：e2e\/tests\/serial\.spec\.mjs:4 「后面的」。这次没验证到它们。\n/)
     assert.doesNotMatch(r.out, /一条结果都没交回/)
     const record = runs(repo).at(-1)!
     assert.deepEqual(record.failed, [{ file: 'e2e/tests/serial.spec.mjs', line: 3, name: '先错' }])
     assert.equal(record.notRun, undefined)
+  })
+
+  test('testpace files 跑到一半停下（serial 里前面的没过）：输出给出 testpace files --unverified，修好后用它补跑，正好跑了没过的和没跑到的、通过', () => {
+    const repo = project()
+    const r = testpace(repo, ['files', 'e2e/tests/serial.spec.mjs'], env)
+    assert.equal(r.code, 1, r.out)
+    const record = runs(repo).at(-1)!
+    assert.deepEqual(record.unverified, ['e2e/tests/serial.spec.mjs:3', 'e2e/tests/serial.spec.mjs:4'])
+    assert.ok(r.out.includes(`testpace files --unverified ${record.id}`), r.out)
+
+    // 修好：行号不变
+    writeFileSync(join(repo, 'e2e/tests/serial.spec.mjs'), "import { expect, test } from '@playwright/test'\ntest.describe.configure({ mode: 'serial' })\ntest('先错', () => { expect(1).toBe(1) })\ntest('后面的', () => { expect(1).toBe(1) })\n")
+    const again = testpace(repo, ['files', '--unverified', String(record.id)], env)
+    assert.equal(again.code, 0, again.out)
+    assert.match(again.out, /^2 处测试通过/)
+    const rerun = runs(repo).at(-1)!
+    assert.deepEqual(rerun.files, ['e2e/tests/serial.spec.mjs:3', 'e2e/tests/serial.spec.mjs:4'])
+    assert.deepEqual(rerun.failed, [])
+  })
+
+  test('testpace files 记下没验证到的：没跑到的测试记 文件:行号，整个文件没交回结果的只记文件、不再单列它没跑到的测试', () => {
+    const repo = project()
+    assert.equal(testpace(repo, ['files', 'e2e/tests/a-fail.spec.mjs', 'e2e/tests/ok.spec.mjs'], env).code, 1)
+    assert.deepEqual(runs(repo).at(-1)!.unverified, ['e2e/tests/a-fail.spec.mjs:2', 'e2e/tests/ok.spec.mjs'])
   })
 
   test('一个文件里选中的测试全没跑到：这个文件算没交回结果，testpace files 和整组都点名、记进没跑到的文件', () => {
