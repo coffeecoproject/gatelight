@@ -11,18 +11,20 @@ import { ignoredBy, type Repo } from '../base/repo.ts'
 import { type Config, loadConfig } from './config.ts'
 import { unconfirmedChanges } from './consent.ts'
 import { measureSlowdown } from './durations.ts'
-import { askLayermap } from './focused.ts'
+import { askLayermap, someOf } from './focused.ts'
 import type { PaceRun } from './record.ts'
 import { FIRST_STEP, FULL_STEP, TESTS_STEP } from './report.ts'
 import {
   describeTests,
   failedTests,
   failureExcuse,
+  MASS,
   noteResults,
   reached,
   readResults,
   RESULTS_ENV,
   resultsFile,
+  type TestResult,
   unclearFailures,
   unreported,
   unreportedText,
@@ -66,6 +68,7 @@ export function fullPart(repo: Repo, checksOnly?: boolean): FullPart | { problem
       const text = unreportedText(files, silent, reached(results).length, failedStep !== undefined)
       const slowdown = measureSlowdown(repo.store, 'full', results, handed === tests && silent.length === 0)
       const stopped = failedStep === FIRST_STEP ? [`先跑的 ${first.length} 个文件里有没过的，其余 ${rest.length} 个没轮到。`] : []
+      const unrelated = split && failedStep === TESTS_STEP ? unrelatedNote(results, rest) : undefined
       const unverified = failedStep === FIRST_STEP || failedStep === TESTS_STEP ? unverifiedTargets(results, silent, failedStep === FIRST_STEP ? rest : []) : []
       return {
         fields: {
@@ -81,6 +84,7 @@ export function fullPart(repo: Repo, checksOnly?: boolean): FullPart | { problem
         notes: (record, before) => [
           ...(failedStep !== undefined && text ? [text] : []),
           ...stopped,
+          ...(unrelated ? [unrelated] : []),
           ...noteResults(repo, { record: record as PaceRun, results, before: before as PaceRun[], whole: tests }),
           ...[unverifiedNote(record as PaceRun)].filter(note => note !== undefined),
         ],
@@ -93,7 +97,8 @@ export function fullPart(repo: Repo, checksOnly?: boolean): FullPart | { problem
 }
 
 /**
- * 整组里先跑的测试文件：这个工作区上一轮整组没过的，再是这次改动（相对默认分支的分叉点）相关的，layermap 认为相关的都算（间接相关的也算），不设上限。
+ * 整组里先跑的测试文件：这个工作区上一轮整组没过的，再是这次改动（相对默认分支的分叉点）相关的，layermap 认为相关的都算（间接相关的也算），
+ * 加上 testpace.json 的 related 写明的，不设上限。
  * 合并时挂的多半是它们：分支上 focused 只跑了最近的几个。它们有没过的整组就停，不用等整组跑完才知道；通过照旧要全部跑过。
  * 选不出来（上一轮过了、找不到 layermap 或它出错）就没有先跑的，整组照旧一次跑完。
  */
@@ -102,7 +107,7 @@ function firstTests(repo: Repo, config: Config, tests: string[]): string[] {
   const last = (repo.store.readRuns() as PaceRun[]).filter(run => run.kind === 'full' && run.worktree === repo.root).sort((a, b) => b.startedAt - a.startedAt)[0]
   const failed = last?.result === 'fail' ? (last.failed ?? []).map(test => test.file) : []
   const fork = forkPoint(repo.root)
-  const selection = fork.commit ? askLayermap(repo.root, fork.commit, ignoredBy(config.ignore), suite, testMatcher(config.tests), Infinity) : undefined
+  const selection = fork.commit ? askLayermap(repo.root, fork.commit, ignoredBy(config.ignore), suite, testMatcher(config.tests), Infinity, Infinity, Infinity, config.related) : undefined
   const related = selection?.kind === 'selected' ? selection.tests : []
   return [...new Set([...failed, ...related])].filter(path => suite.has(path))
 }
@@ -143,6 +148,7 @@ function rerunFailed(repo: Repo, previous: PaceRun, files: string, env: Record<s
       if (failedStep === undefined && text) problems.push(text)
       if (failedStep === undefined && missed.length) problems.push(`上一轮没过的这些测试这次没交回通过的结果：${describeTests(missed)}。`)
       const unverified = failedStep === undefined ? [] : unverifiedTargets(results, silent, failedStep === FIRST_STEP ? rest : [])
+      const unrelated = failedStep === TESTS_STEP && rest.length > 0 ? unrelatedNote(results, rest) : undefined
       return {
         fields: {
           files: handed,
@@ -155,12 +161,26 @@ function rerunFailed(repo: Repo, previous: PaceRun, files: string, env: Record<s
         notes: (record, before) => [
           ...(failedStep !== undefined && text ? [text] : []),
           ...(failedStep === undefined && problems.length === 0 ? [`重跑过了的：${describeTests(failed)}。上一轮没过那次的日志：${previous.log}`] : []),
+          ...(unrelated ? [unrelated] : []),
           ...noteResults(repo, { record: record as PaceRun, results, before: before as PaceRun[], whole: wholeFiles(handed) }),
           ...[unverifiedNote(record as PaceRun)].filter(note => note !== undefined),
         ],
       }
     },
   }
+}
+
+/**
+ * 先跑的之外（rest）没过的测试：layermap 看不出它们和这次改动有关，related 也没写，分支上的 focused 选不到它们。
+ * 扫目录、读清单找被测文件的测试多半是这样，提示在 related 里写明。大面积没过的多半是共同的原因（见 results.ts 的 MASS），不提示。
+ */
+function unrelatedNote(results: TestResult[], rest: readonly string[]): string | undefined {
+  const failed = failedTests(results)
+  if (failed.length >= MASS) return undefined
+  const others = new Set(rest)
+  const files = [...new Set(failed.map(test => test.file))].filter(file => others.has(file))
+  if (files.length === 0) return undefined
+  return `没过的 ${someOf(files, '个文件')} 不在这次改动的相关测试里：layermap 看不出它们和改动有关，分支上的 focused 选不到。它们是扫目录、读清单找被测文件的（不导入被测代码）的话，修好时在 testpace.json 的 related 里写明改哪些路径要跑它们，以后在分支上就会跑到。`
 }
 
 /** 只重跑的那一轮（rerun）里，重跑的测试（它接着的那一轮没过的）又没过：没过两次，不再接着只重跑。找不到那一轮的记录也算。 */

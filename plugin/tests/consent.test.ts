@@ -53,6 +53,13 @@ describe('哪些改动算放松了落地前怎么测', () => {
     assert.deepEqual(texts(contract({ tests: ['tests/**/*.test.mjs'] })), [])
   })
 
+  test('related 加了、改了、去掉了都不问：它不改整组跑哪些测试', () => {
+    const related = { 'db/migrations/': ['tests/db/*.test.mjs'] }
+    assert.deepEqual(texts(contract({ related })), [])
+    assert.deepEqual(texts(contract({ related: { 'db/': ['tests/other.test.mjs'] } }), contract({ related })), [])
+    assert.deepEqual(texts(contract(), contract({ related })), [])
+  })
+
   test('ignore 不在这里问（它合并后才生效）；首次接入、分叉点那一版读不出来时没有可比的', () => {
     assert.deepEqual(texts(contract({ ignore: ['**'] })), [])
     assert.deepEqual(loosenedItems({ before: undefined, now: contract({ full: 'true' }) }), [])
