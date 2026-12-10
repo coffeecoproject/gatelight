@@ -11,7 +11,7 @@ import { currentBranch, defaultBranch, forkPoint, landings, workTreeId } from '.
 import { busyText, failureText, ignoredBy } from '../base/repo.ts'
 import { budgetNote } from './budget.ts'
 import { commandExists, COMMAND_KEYS, loadConfig } from './config.ts'
-import { askLayermap, BRANCH_CAP, DATA_CAP, fullReasons, INDIRECT_RANK, LAYERMAP_HINT, NEARBY_RANK, outsideNote, unreadDataNote } from './focused.ts'
+import { askLayermap, BRANCH_CAP, DATA_CAP, fullReasons, INDIRECT_RANK, LAYERMAP_HINT, NEARBY_RANK, outsideNote, staleRelatedNote, unreadDataNote } from './focused.ts'
 import { paceRuns, type Recorded, runRecorded } from './record.ts'
 import { renderReport } from './report.ts'
 import { PROVE_RUNS, provenFixed, type TestResult } from './results.ts'
@@ -59,7 +59,7 @@ export async function focused(args: string[], usage: string): Promise<number> {
   const base = at !== -1 ? args[at + 1]! : (forkPoint(ctx.root).commit ?? 'HEAD')
   const isIgnored = ignoredBy(config.ignore)
   // 在分支上只跑这次改到的测试，加上最相关的几个；其余留给合并时的整组
-  const selection = askLayermap(ctx.root, base, isIgnored, new Set(findTests(ctx.root, config.tests)), testMatcher(config.tests), onBranch ? NEARBY_RANK : INDIRECT_RANK, onBranch ? BRANCH_CAP : Infinity, onBranch ? DATA_CAP : Infinity)
+  const selection = askLayermap(ctx.root, base, isIgnored, new Set(findTests(ctx.root, config.tests)), testMatcher(config.tests), onBranch ? NEARBY_RANK : INDIRECT_RANK, onBranch ? BRANCH_CAP : Infinity, onBranch ? DATA_CAP : Infinity, config.related)
   const reasons = fullReasons(selection)
 
   let code: number = EXIT.ok
@@ -71,8 +71,12 @@ export async function focused(args: string[], usage: string): Promise<number> {
     const shown = selection.tests.slice(0, 10).map(test => `  ${test}`)
     if (selection.tests.length > 10) shown.push(`  等 ${selection.tests.length} 个`)
     const indirect = selection.indirect ? (onBranch ? `；另有 ${selection.indirect} 个相关的留给合并时的整组` : `；另有 ${selection.indirect} 个只是间接导入改动，没选`) : ''
-    const byData = selection.byData.length ? `，其中 ${selection.byData.length} 个跑到读这次写入的数据的代码` : ''
-    lines.push(`相关测试 ${selection.tests.length} 个（对比 ${short(base)}${byData}${indirect}）：`, ...shown)
+    const why = [
+      ...(selection.declared.length ? [`${selection.declared.length} 个是 testpace.json 的 related 写明的`] : []),
+      ...(selection.byData.length ? [`${selection.byData.length} 个跑到读这次写入的数据的代码`] : []),
+    ]
+    const byWhy = why.length ? `，其中 ${why.join('、')}` : ''
+    lines.push(`相关测试 ${selection.tests.length} 个（对比 ${short(base)}${byWhy}${indirect}）：`, ...shown)
     const related = await runRecorded(ctx, 'files', config.files, selection.tests, tree)
     if ('busy' in related) {
       console.log([...lines, busyText(related.busy, tree)].join('\n'))
@@ -93,6 +97,8 @@ export async function focused(args: string[], usage: string): Promise<number> {
   }
   const outside = outsideNote(selection)
   if (outside) lines.push(outside)
+  const stale = staleRelatedNote(selection)
+  if (stale) lines.push(stale)
   const unread = unreadDataNote(selection)
   if (unread) lines.push(unread)
   if (reasons.length > 0 && onBranch) {

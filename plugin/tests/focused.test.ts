@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, test } from 'node:test'
-import { BRANCH_CAP, DATA_CAP, fullReasons, type LayermapCheck, NEARBY_RANK, outsideNote, parseCheck, select, unreadDataNote } from '../src/pace/focused.ts'
+import { BRANCH_CAP, DATA_CAP, fullReasons, INDIRECT_RANK, type LayermapCheck, NEARBY_RANK, outsideNote, parseCheck, select, staleRelatedNote, unreadDataNote } from '../src/pace/focused.ts'
 import { matcher } from '../src/base/glob.ts'
 import { LAYERMAP_MINIMUM } from '../src/base/layermap.ts'
 import { commit, ENV, fakeLayermap, runs, sampleRepo, setConfig, sh, tempDir, testpace } from './helpers.ts'
@@ -146,6 +146,8 @@ describe('选测', () => {
       nothingToTest: false,
       tests: ['t/a.test.ts', 't/b.test.ts', 't/s.test.ts'],
       byData: [],
+      declared: [],
+      staleRelated: [],
       unreadData: [],
       untestedData: [],
       indirect: 1,
@@ -188,7 +190,7 @@ describe('选测', () => {
       inRules,
     )
     assert.deepEqual(fullReasons(selection), [
-      '改了 config.yaml（configuration），地图跟不到它们影响哪些测试',
+      '改了 config.yaml（configuration），地图跟不到它们影响哪些测试（有测试管着它们的，在 testpace.json 的 related 里写明）',
       'layermap 这次检查没做完，可能漏选测试：the trace stopped at 8 levels or 2000 declarations; continue with project_explore_map from the last ones',
       'layermap 没找到和这次改动相关的测试',
     ])
@@ -219,7 +221,7 @@ describe('选测', () => {
       inRules,
     )
     assert.deepEqual(selection.kind === 'selected' && selection.unmapped, [{ path: 'scripts/deploy.sh', kind: 'shell script' }])
-    assert.deepEqual(fullReasons(selection), ['改了 scripts/deploy.sh（shell script），地图跟不到它们影响哪些测试'])
+    assert.deepEqual(fullReasons(selection), ['改了 scripts/deploy.sh（shell script），地图跟不到它们影响哪些测试（有测试管着它们的，在 testpace.json 的 related 里写明）'])
   })
 
   test('规则排除的测试和规则外的练习脚本不选；改到的规则内测试 layermap 认不出也选', () => {
@@ -488,6 +490,127 @@ describe('选测', () => {
     assert.deepEqual(fullReasons(selection), [])
   })
 
+  test('testpace.json 的 related：改动里匹配上键的路径（删掉的文件也算）把值在整组里找到的测试都选上（值里的排除照算），列在 declared 里；ignore 里的改动匹配上了也不算，没匹配上改动的条目不选', () => {
+    const selection = select(
+      check({
+        files: [
+          { path: 'src/a.ts', status: 'MODIFIED' },
+          { path: 'db/old.sql', status: 'DELETED' },
+          { path: 'docs/a.md', status: 'MODIFIED' },
+        ],
+        tests: [{ path: 't/a.test.ts', rank: 0, why: 'calls a' }],
+      }),
+      matcher(['docs/**']),
+      suite,
+      inRules,
+      INDIRECT_RANK,
+      Infinity,
+      Infinity,
+      {
+        'db/': ['t/*.test.ts', '!t/a.test.ts', '!t/c.test.ts'],
+        'docs/**': ['tests/a.test.ts'],
+        'lib/**': ['t/c.test.ts'],
+      },
+    )
+    assert.ok(selection.kind === 'selected')
+    assert.deepEqual([...selection.tests].sort(), ['t/a.test.ts', 't/b.test.ts', 't/s.test.ts'])
+    assert.deepEqual([...selection.declared].sort(), ['t/b.test.ts', 't/s.test.ts'])
+    assert.deepEqual(selection.staleRelated, [])
+  })
+
+  test('在分支上 related 写明的测试和这次改到的测试一样都跑，不占 8 个名额：其余相关的照样按远近再取 8 个，超出的记成留给合并的', () => {
+    const many = named('r', 10)
+    const written = named('d', 3)
+    const selection = select(
+      check({
+        files: [
+          { path: 'src/a.ts', status: 'MODIFIED' },
+          { path: 'migrations/002.sql', status: 'ADDED' },
+        ],
+        tests: many.map((path, i) => ({ path, rank: 2, why: `requests "POST /api/r${i}"` })),
+      }),
+      () => false,
+      new Set([...many, ...written]),
+      inRules,
+      NEARBY_RANK,
+      BRANCH_CAP,
+      DATA_CAP,
+      { 'migrations/': ['t/d-*.test.ts'] },
+    )
+    assert.ok(selection.kind === 'selected')
+    assert.deepEqual([...selection.tests].sort(), [...written, ...many.slice(0, 8)])
+    assert.deepEqual([...selection.declared].sort(), written)
+    assert.equal(selection.indirect, 2)
+  })
+
+  test('地图跟不到的文件被 related 里有效的条目（值在整组里找得到测试）匹配上的，不算选测靠不住；没被匹配上的照旧建议跑整组', () => {
+    const pick = (files: LayermapCheck['files'], unmapped: LayermapCheck['unmapped']) =>
+      select(check({ files, tests: [{ path: 't/a.test.ts', rank: 0, why: 'calls a' }], unmapped }), () => false, suite, inRules, INDIRECT_RANK, Infinity, Infinity, {
+        'db/': ['t/b.test.ts'],
+      })
+    const migration = { path: 'db/migrations/001.sql', kind: 'SQL' }
+    const covered = pick(
+      [
+        { path: 'src/a.ts', status: 'MODIFIED' },
+        { path: migration.path, status: 'ADDED' },
+      ],
+      [migration],
+    )
+    assert.ok(covered.kind === 'selected')
+    assert.deepEqual(covered.unmapped, [])
+    assert.deepEqual(fullReasons(covered), [])
+    assert.equal(staleRelatedNote(covered), undefined)
+
+    const deploy = { path: 'scripts/deploy.sh', kind: 'shell script' }
+    const partly = pick(
+      [
+        { path: 'src/a.ts', status: 'MODIFIED' },
+        { path: migration.path, status: 'ADDED' },
+        { path: deploy.path, status: 'MODIFIED' },
+      ],
+      [migration, deploy],
+    )
+    assert.ok(partly.kind === 'selected')
+    assert.deepEqual(partly.unmapped, [deploy])
+    assert.deepEqual(fullReasons(partly), ['改了 scripts/deploy.sh（shell script），地图跟不到它们影响哪些测试（有测试管着它们的，在 testpace.json 的 related 里写明）'])
+  })
+
+  test('related 的条目匹配上了改动、值在整组里一个测试都没找到：列进 staleRelated 并提示，它管的地图跟不到的文件照样算靠不住；没匹配上改动的条目不提示', () => {
+    const migration = { path: 'db/migrations/001.sql', kind: 'SQL' }
+    const selection = select(
+      check({
+        files: [
+          { path: 'src/a.ts', status: 'MODIFIED' },
+          { path: migration.path, status: 'ADDED' },
+        ],
+        tests: [{ path: 't/a.test.ts', rank: 0, why: 'calls a' }],
+        unmapped: [migration],
+      }),
+      () => false,
+      suite,
+      inRules,
+      INDIRECT_RANK,
+      Infinity,
+      Infinity,
+      {
+        // 测试挪走了：规则在整组里找不到文件
+        'db/': ['t/db/*.test.ts'],
+        // 没匹配上这次的改动
+        'lib/': ['t/gone.test.ts'],
+      },
+    )
+    assert.ok(selection.kind === 'selected')
+    assert.deepEqual(selection.tests, ['t/a.test.ts'])
+    assert.deepEqual(selection.declared, [])
+    assert.deepEqual(selection.staleRelated, ['db/'])
+    assert.equal(
+      staleRelatedNote(selection),
+      'testpace.json 的 related 里 "db/" 匹配上了这次的改动，写的测试在整组里一个都没找到（改名、挪走了，或不在 tests 规则里）：照现在的测试改过来。',
+    )
+    assert.deepEqual(selection.unmapped, [migration])
+    assert.deepEqual(fullReasons(selection), ['改了 db/migrations/001.sql（SQL），地图跟不到它们影响哪些测试（有测试管着它们的，在 testpace.json 的 related 里写明）'])
+  })
+
   test('没选出测试时没选上的和没测试的字段都不提示，选测结果里照样列出', () => {
     const selection = select(
       check({
@@ -565,6 +688,43 @@ describe('testpace focused', () => {
     assert.deepEqual(runs(repo).at(-1)!.files, ['tests/format.test.mjs', 'tests/price.test.mjs'])
   })
 
+  // 改了 src/format.mjs 和一个迁移（地图跟不到）；tests/format.test.mjs 按调用选上，dataTests 是经数据读写找到的
+  const migrationChange = (dataTests: LayermapCheck['data']['tests'] = []): LayermapCheck =>
+    check({
+      files: [
+        { path: 'src/format.mjs', status: 'MODIFIED' },
+        { path: 'db/migrations/001.sql', status: 'ADDED' },
+      ],
+      tests: [{ path: 'tests/format.test.mjs', rank: 0, why: 'calls yuan' }],
+      unmapped: [{ path: 'db/migrations/001.sql', kind: 'SQL' }],
+      data: { columns: [], tests: dataTests },
+    })
+
+  test('改动匹配上 testpace.json 的 related：写明的测试一起跑，"相关测试"一行说其中几个是 related 写明的，和经数据读写选上的用"、"连起来；有写明的测试管着的地图跟不到的文件不再建议跑整组，退出码 0', () => {
+    const repo = sampleRepo()
+    writeFileSync(join(repo, 'tests', 'report.test.mjs'), "import { test } from 'node:test'\ntest('report', () => {})\n")
+    setConfig(repo, { related: { 'db/': ['tests/price.test.mjs'] } })
+    const layermap = fakeLayermap(migrationChange([{ path: 'tests/report.test.mjs', why: 'calls report, which reads orders.total' }]))
+    const r = testpace(repo, ['focused'], layermap.env)
+    assert.equal(r.code, 0, r.out)
+    assert.match(
+      r.out,
+      /^fast 通过 · 用时 \d+秒\n相关测试 3 个（对比 [0-9a-f]{10}，其中 1 个是 testpace\.json 的 related 写明的、1 个跑到读这次写入的数据的代码）：\n {2}tests\/format\.test\.mjs\n {2}tests\/price\.test\.mjs\n {2}tests\/report\.test\.mjs\n相关测试通过 · 用时 \d+秒\n$/,
+    )
+    assert.deepEqual([...(runs(repo).at(-1)!.files as string[])].sort(), ['tests/format.test.mjs', 'tests/price.test.mjs', 'tests/report.test.mjs'])
+  })
+
+  test('related 的条目匹配上了改动、写的测试在整组里一个都没找到：提示照现在的测试改过来，它管的地图跟不到的文件照样建议跑整组', () => {
+    const repo = sampleRepo()
+    setConfig(repo, { related: { 'db/': ['tests/db/*.test.mjs'] } })
+    const r = testpace(repo, ['focused'], fakeLayermap(migrationChange()).env)
+    assert.equal(r.code, 4, r.out)
+    assert.match(
+      r.out,
+      /相关测试 1 个（对比 [0-9a-f]{10}）：\n {2}tests\/format\.test\.mjs\n相关测试通过 · 用时 \d+秒\ntestpace\.json 的 related 里 "db\/" 匹配上了这次的改动，写的测试在整组里一个都没找到（改名、挪走了，或不在 tests 规则里）：照现在的测试改过来。\n建议跑整组（testpace full）：改了 db\/migrations\/001\.sql（SQL），地图跟不到它们影响哪些测试（有测试管着它们的，在 testpace\.json 的 related 里写明）。\n$/,
+    )
+  })
+
   test('在工作分支上对比和默认分支的分叉点，分支上已提交的改动也算', () => {
     const repo = sampleRepo()
     const fork = sh(repo, 'git rev-parse HEAD').trim()
@@ -601,7 +761,7 @@ describe('testpace focused', () => {
     const layermap = fakeLayermap({ ...FORMAT_CHANGE, unmapped: [{ path: 'package.json', kind: 'build or dependency file' }] })
     const r = testpace(repo, ['focused'], layermap.env)
     assert.equal(r.code, 4, r.out)
-    assert.match(r.out, /相关测试通过 · 用时 \d+秒\n建议跑整组（testpace full）：改了 package\.json（build or dependency file），地图跟不到它们影响哪些测试。\n$/)
+    assert.match(r.out, /相关测试通过 · 用时 \d+秒\n建议跑整组（testpace full）：改了 package\.json（build or dependency file），地图跟不到它们影响哪些测试（有测试管着它们的，在 testpace\.json 的 related 里写明）。\n$/)
   })
 
   test('选出的测试跑不到某处改动：跑完选出的测试，再建议跑整组，退出码 4', () => {
@@ -768,7 +928,7 @@ describe('testpace focused', () => {
     const layermap = fakeLayermap({ ...FORMAT_CHANGE, unmapped: [{ path: 'package.json', kind: 'build or dependency file' }] })
     const r = testpace(repo, ['focused'], layermap.env)
     assert.equal(r.code, 0, r.out)
-    assert.match(r.out, /相关测试通过 · 用时 \d+秒\n这次选测不完全可靠：改了 package\.json（build or dependency file），地图跟不到它们影响哪些测试。在分支上不用现在跑整组，合回 main 时的整组会覆盖。\n$/)
+    assert.match(r.out, /相关测试通过 · 用时 \d+秒\n这次选测不完全可靠：改了 package\.json（build or dependency file），地图跟不到它们影响哪些测试（有测试管着它们的，在 testpace\.json 的 related 里写明）。在分支上不用现在跑整组，合回 main 时的整组会覆盖。\n$/)
     assert.doesNotMatch(r.out, /建议跑整组/)
 
     // 分离的 HEAD 也不在默认分支上

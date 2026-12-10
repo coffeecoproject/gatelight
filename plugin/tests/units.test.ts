@@ -61,10 +61,39 @@ describe('ignore 路径规则', () => {
 })
 
 describe('配置', () => {
-  test('三条命令和 tests 齐全时没有问题，ignore 默认为空，单个测试的用时上限默认 60 秒', () => {
+  test('三条命令和 tests 齐全时没有问题，ignore 默认为空，单个测试的用时上限默认 60 秒，related 默认为空对象', () => {
     const { config, problems } = parseConfig({ fast: 'a', files: 'b', full: 'c', tests: ['**/*.test.ts', '!e2e/**'] })
     assert.deepEqual(problems, [])
-    assert.deepEqual(config, { fast: 'a', files: 'b', full: 'c', tests: ['**/*.test.ts', '!e2e/**'], maxTestSeconds: 60, ignore: [] })
+    assert.deepEqual(config, { fast: 'a', files: 'b', full: 'c', tests: ['**/*.test.ts', '!e2e/**'], maxTestSeconds: 60, related: {}, ignore: [] })
+  })
+
+  test('related 写成对象：键是改动的路径规则，值是测试路径规则的数组（可以带 ! 排除），照写的用', () => {
+    const related = { 'db/migrations/': ['tests/db/*.test.ts'], 'src/**/*.sql': ['t/*.test.ts', '!t/slow.test.ts'] }
+    const { config, problems } = parseConfig({ fast: 'a', files: 'b', full: 'c', tests: ['**/*.test.ts'], related })
+    assert.deepEqual(problems, [])
+    assert.deepEqual(config?.related, related)
+  })
+
+  test('related 写错的都算配置有问题，各有一句说明：不是对象；键是空的或以 ! 开头；值不是字符串数组、是空数组、或全是排除', () => {
+    const base = { fast: 'a', files: 'b', full: 'c', tests: ['**/*.test.ts'] }
+    const problemsOf = (related: unknown): string[] => parseConfig({ ...base, related }).problems
+    for (const value of [[], [['db/', ['t/a.test.ts']]], 'db/', null, 1]) {
+      assert.deepEqual(
+        problemsOf(value),
+        ['"related" 应该是对象：键是改动的路径规则，值是要跑的测试的路径规则数组，比如 {"db/migrations/": ["tests/db/*.test.ts"]}'],
+        JSON.stringify(value),
+      )
+    }
+    for (const key of ['', '!db/']) {
+      assert.deepEqual(problemsOf({ [key]: ['t/a.test.ts'] }), ['"related" 的键是改动的路径规则，不能是空的，也不能以 ! 开头'], JSON.stringify(key))
+    }
+    for (const rules of ['t/a.test.ts', [1], null, [], ['!t/a.test.ts'], ['!t/a.test.ts', '!t/b.test.ts']]) {
+      assert.deepEqual(
+        problemsOf({ 'db/': ['t/db.test.ts'], 'src/': rules }),
+        ['"related" 里每条的值应该是测试路径规则的字符串数组，以 ! 开头的是排除，至少要有一条不以 ! 开头'],
+        JSON.stringify(rules),
+      )
+    }
   })
 
   test('maxTestSeconds 写成正数（秒）时照写的用；写成 0、负数、非数字时报问题', () => {

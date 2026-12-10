@@ -5,8 +5,13 @@
 // 改动写进数据库的字段，有不调用改动、只读这些字段的代码（data），跑到它们的测试也选，排在相关测试后面、另给名额。
 // 它们不进"跑不跑得到改动"的判断：读字段的代码不一定受这次改动影响，选出的测试都没跑到读某个字段的代码时只提示，不当成要跑整组的理由。
 // 提示分两种：整组里有测试跑到读它的代码、这次没选上（unreadData，整组会跑），和整组里没有测试跑到读它的代码（untestedData，缺测试）。
+// 地图看不见的关系（扫目录、读清单找被测文件的测试，迁移和它的测试）由项目在 testpace.json 的 related 里写明：
+// 改到写明的路径，那些测试一定跑，不占分支上的名额；地图跟不到的文件有写明的测试管着，不算选测靠不住。
 
 import { layermap, LAYERMAP_COMMAND, type LayermapFailure, tooOld } from '../base/layermap.ts'
+import { matcher } from '../base/glob.ts'
+import type { Related } from './config.ts'
+import { testMatcher } from './tests.ts'
 
 /**
  * layermap 的 rank：0 到 1 以下调用改动，1 是改动里的测试，2 直接导入改动，3 同模块或同目录，
@@ -74,6 +79,10 @@ export type Selection =
       tests: string[]
       /** tests 里经数据读写选上的：跑到读改动写的字段的代码。 */
       byData: string[]
+      /** tests 里 testpace.json 的 related 写明的。 */
+      declared: string[]
+      /** related 里匹配上了这次的改动、写的测试规则在整组里一个文件都没找到的路径规则。 */
+      staleRelated: string[]
       /** 改动写的、有代码在读的字段，整组里有测试跑到读它的代码，这次都没选上。只提示。 */
       unreadData: string[]
       /** 改动写的、有代码在读的字段，整组里没有测试跑到读它的代码。只提示。 */
@@ -136,12 +145,36 @@ function nearest(candidates: LayermapCheck['tests'], cap: number): string[] {
 }
 
 /**
+ * testpace.json 的 related 写明的测试：改动里（ignore 的不算）匹配某条路径规则的，取它的测试规则在整组里找到的文件。
+ * covered 是有写明的测试管着的改动；stale 是匹配上了改动、测试规则在整组里一个都没找到的路径规则（测试改名、挪走了），它管的改动不算有测试管着。
+ */
+function declaredBy(related: Related, changed: readonly string[], isIgnored: (path: string) => boolean, suite: ReadonlySet<string>): { tests: string[]; covered: Set<string>; stale: string[] } {
+  const tests = new Set<string>()
+  const covered = new Set<string>()
+  const stale: string[] = []
+  const counted = changed.filter(path => !isIgnored(path))
+  for (const [paths, rules] of Object.entries(related)) {
+    const matches = counted.filter(matcher([paths]))
+    if (matches.length === 0) continue
+    const found = [...suite].filter(testMatcher(rules))
+    if (found.length === 0) {
+      stale.push(paths)
+      continue
+    }
+    for (const path of found) tests.add(path)
+    for (const path of matches) covered.add(path)
+  }
+  return { tests: [...tests], covered, stale }
+}
+
+/**
  * 从 layermap 的结果里选要跑的测试文件。suite 是整组的测试（tests 规则在工作区里找到的，和整组同一份），
  * inRules 判断路径在不在 tests 规则里（删掉的文件不在 suite 里，用它认出删掉的是不是整组的测试）。
  * 选 layermap 给的相关测试里在整组的，再加上这次改到、在整组里的测试文件（不按惯例命名的 layermap 认不出）。
  * limit 是选到哪一档为止（不含）：默认分支上是 INDIRECT_RANK，分支上是 NEARBY_RANK。
  * cap 是这次改到的测试以外最多再选几个文件（怎么取见 nearest）：默认分支上不限，分支上是 BRANCH_CAP。
  * dataCap 是经数据读写找到的测试（check.data.tests）在这之外最多再选几个，取法同 nearest：默认分支上不限，分支上是 DATA_CAP。
+ * related 是 testpace.json 里写明的相关测试（见 declaredBy），和改到的测试一样都跑，不占 cap。
  */
 export function select(
   check: LayermapCheck,
@@ -151,13 +184,15 @@ export function select(
   limit: number = INDIRECT_RANK,
   cap: number = Infinity,
   dataCap: number = Infinity,
+  related: Related = {},
 ): Selection {
   const changed = check.files.map(file => file.path)
-  const related = check.tests.filter(test => test.rank < limit).map(test => test.path)
-  // 这次改到的测试都跑；其余相关的最多再取 cap 个
-  const mine = new Set(changed.filter(path => suite.has(path)))
+  const nearby = check.tests.filter(test => test.rank < limit).map(test => test.path)
+  // 这次改到的测试和 related 写明的都跑；其余相关的最多再取 cap 个
+  const declared = declaredBy(related, changed, isIgnored, suite)
+  const mine = new Set([...changed.filter(path => suite.has(path)), ...declared.tests])
   const kept = new Set([...mine, ...nearest(check.tests.filter(test => test.rank < limit && suite.has(test.path) && !mine.has(test.path)), cap)])
-  const fromCalls = [...new Set([...related, ...changed])].filter(path => kept.has(path))
+  const fromCalls = [...new Set([...nearby, ...changed, ...declared.tests])].filter(path => kept.has(path))
   // 经数据读写找到的，已经选上的不重复算；layermap 不给它们 rank，都按同一档交给 nearest，保留它给的远近顺序
   const readers = check.data.tests.filter(test => suite.has(test.path))
   const picked = new Set(nearest(
@@ -170,7 +205,7 @@ export function select(
   const missed = check.data.columns.filter(item => item.users.length > 0 && !item.runBy.some(path => kept.has(path)))
   const unreadData = missed.filter(item => item.runBy.some(path => suite.has(path))).map(item => item.column)
   const untestedData = missed.filter(item => !item.runBy.some(path => suite.has(path))).map(item => item.column)
-  const outside = [...new Set(related.filter(path => !suite.has(path)))]
+  const outside = [...new Set(nearby.filter(path => !suite.has(path)))]
   // 整组不跑的测试的改动，和 ignore 路径一样不用测：layermap 当成测试、规则又不收的（规则排除的测试、练习脚本），
   // 和删掉的整组测试（layermap 不列删掉的文件）
   const notRun = new Set([
@@ -183,12 +218,14 @@ export function select(
     nothingToTest: tests.length === 0 && changed.every(path => isIgnored(path) || notRun.has(path)),
     tests,
     byData,
+    declared: declared.tests,
+    staleRelated: declared.stale,
     unreadData,
     untestedData,
     indirect: new Set([...check.tests, ...readers].filter(test => suite.has(test.path) && !kept.has(test.path)).map(test => test.path)).size,
     outside,
-    // ignore 里的文件约定不影响测试，地图跟不到它们也无妨
-    unmapped: check.unmapped.filter(file => !isIgnored(file.path)),
+    // ignore 里的文件约定不影响测试，地图跟不到它们也无妨；related 写明了哪些测试管着的，也不用地图
+    unmapped: check.unmapped.filter(file => !isIgnored(file.path) && !declared.covered.has(file.path)),
     incomplete: check.incomplete,
     untested: tests.length > 0 ? untestedBy(check.runBy, tests) : null,
   }
@@ -212,6 +249,12 @@ export function outsideNote(selection: Selection): string | undefined {
   return `不在 tests 规则里、没选的：${someOf(selection.outside, '个')}。是测试的话整组永远跑不到它，该补进 tests 规则；练习脚本、有意排除的不用管。`
 }
 
+/** related 里匹配上了这次的改动、却在整组里找不到测试的路径规则：多半是测试改名、挪走了，它管的改动就没有测试管着。没有时为 undefined。 */
+export function staleRelatedNote(selection: Selection): string | undefined {
+  if (selection.kind !== 'selected' || selection.staleRelated.length === 0) return undefined
+  return `testpace.json 的 related 里 ${someOf(selection.staleRelated.map(paths => `"${paths}"`), '条')} 匹配上了这次的改动，写的测试在整组里一个都没找到（改名、挪走了，或不在 tests 规则里）：照现在的测试改过来。`
+}
+
 /** 选出的测试都没跑到读这些字段的代码：只提示，不算跑整组的理由。没选出测试，或者没有这样的字段时为 undefined。 */
 export function unreadDataNote(selection: Selection): string | undefined {
   if (selection.kind !== 'selected' || selection.tests.length === 0) return undefined
@@ -228,7 +271,7 @@ export function fullReasons(selection: Selection): string[] {
   if (selection.nothingToTest) return []
   const reasons: string[] = []
   if (selection.unmapped.length > 0) {
-    reasons.push(`改了 ${someOf(selection.unmapped.map(file => `${file.path}（${file.kind}）`), '个')}，地图跟不到它们影响哪些测试`)
+    reasons.push(`改了 ${someOf(selection.unmapped.map(file => `${file.path}（${file.kind}）`), '个')}，地图跟不到它们影响哪些测试（有测试管着它们的，在 testpace.json 的 related 里写明）`)
   }
   if (selection.incomplete.length > 0) reasons.push(`layermap 这次检查没做完，可能漏选测试：${selection.incomplete.join('；')}`)
   if (selection.tests.length === 0) {
@@ -258,6 +301,7 @@ export function askLayermap(
   limit: number = INDIRECT_RANK,
   cap: number = Infinity,
   dataCap: number = Infinity,
+  related: Related = {},
 ): Selection {
   const unavailable = (failure: LayermapFailure): Selection =>
     failure.kind === 'missing' ? { kind: 'unavailable', reason: '找不到 layermap 命令，没法按改动选测试', missing: true } : { kind: 'unavailable', reason: failure.problem }
@@ -265,5 +309,5 @@ export function askLayermap(
   if (!answer.ok) return unavailable(answer)
   const check = parseCheck(answer.value)
   if (!check) return unavailable(tooOld())
-  return select(check, isIgnored, suite, inRules, limit, cap, dataCap)
+  return select(check, isIgnored, suite, inRules, limit, cap, dataCap, related)
 }
