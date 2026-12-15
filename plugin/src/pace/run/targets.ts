@@ -76,7 +76,7 @@ export interface Ran {
   status: 'passed' | 'failed' | 'skipped' | 'notrun'
   /** 框架重试之后才过。 */
   retried?: boolean
-  /** 没过是因为超了测试的时限。 */
+  /** 没过是因为超了时限：整条测试的、一步的，或 Playwright 的断言等满了时限、页面一直没应答。 */
   timedOut?: boolean
   /** 跑了多少毫秒（重试的算最后一次）；跳过的、没跑到的没有。 */
   ms?: number
