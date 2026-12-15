@@ -145,6 +145,24 @@ describe('testpace run playwright', () => {
     assert.deepEqual(projects.results, ['passed [乙] 外层 > 对', 'passed [甲] 外层 > 对'])
   })
 
+  test('断言等满时限、等的时候页面一次都没应答的算超时；页面应答了只是结果不对、元素没找到、时限不到 1 秒、同时还有别的错的不算', () => {
+    // 报错原文照 Playwright 写：等的时候页面每应答一次，Call log 里记一行 locator resolved（这里不开页面，直接抛出来）
+    const message = ({ received = 'Received string: "旧的"', timeout = 15000, polls = '' }) =>
+      `\u001b[2mexpect(\u001b[22mlocator\u001b[2m).\u001b[22mtoHaveText failed\n\nLocator: locator('p')\n${received}\nTimeout: ${timeout}ms\n\nCall log:\n\u001b[2m  - Expect "toHaveText" locator('p') with timeout ${timeout}ms\u001b[22m\n\u001b[2m  - waiting for locator('p')\u001b[22m\n${polls}`
+    const cases = {
+      没应答: message({}),
+      结果不对: message({ polls: '\u001b[2m    34 × locator resolved to <p>旧的</p>\u001b[22m\n\u001b[2m       - unexpected value "旧的"\u001b[22m\n' }),
+      没找到: message({ received: 'Error: element(s) not found' }),
+      时限短: message({ timeout: 500 }),
+    }
+    const throwing = Object.entries(cases).map(([title, text]) => `test('${title}', () => { throw new Error(${JSON.stringify(text)}) })\n`).join('')
+    const soft = `test('还有别的错', () => { expect.soft(1).toBe(2); throw new Error(${JSON.stringify(cases.没应答)}) })\n`
+    write('tests/no-answer.spec.mjs', `import { expect, test } from '@playwright/test'\n${throwing}${soft}`)
+    const r = reported(dir, ['run', 'playwright', '--cwd', 'e2e', 'e2e/tests/no-answer.spec.mjs'])
+    assert.equal(r.code, 1, r.out)
+    assert.deepEqual(r.results, ['failed 时限短', 'failed 没找到', 'failed 结果不对', 'failed 超时 没应答', 'failed 还有别的错'].sort())
+  })
+
   test('--playwright-arg 交给 Playwright', () => {
     const r = run('--playwright-arg=--grep=对', 'e2e/tests/pick.spec.mjs')
     assert.equal(r.code, 0, r.out)
