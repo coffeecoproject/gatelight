@@ -2,7 +2,7 @@
 // 测试由这里按规则找出来，不靠谁记得把新测试加进整组。跑完读回每个测试的结果：记下没过的，认时好时坏和几轮没过的；
 // 交给 files 的文件有没交回结果的（results.ts 的 unreported），各段都过了的整组算没过，全部测试那一段没过的照样点名。
 // 最可能挂的测试先跑（firstTests），它们有没过的整组就停；同一份代码上一轮只在跑测试这里没过、说得清是哪些测试的，
-// 这一轮只重跑它们、再跑上次停下没跑到的（rerunFailed）。
+// 这一轮只重跑它们和上次没跑到的（rerunFailed）。
 
 import { when } from '../base/format.ts'
 import { forkPoint } from '../base/git.ts'
@@ -113,10 +113,10 @@ function firstTests(repo: Repo, config: Config, tests: string[]): string[] {
 }
 
 /**
- * 上一轮整组（同一份代码）只在跑测试这里没过：这一轮只把那次没过的测试（文件:行号）交给 files 重跑；那次停在先跑的测试那段的，
- * 再把没跑到的其余文件交给 files（先跑的那批里过了的不再跑）。都过了，整组才算过。
+ * 上一轮整组（同一份代码）只在跑测试这里没过：这一轮只把那次没过的、选中了却没跑到的测试（文件:行号）交给 files；那次停在先跑的测试那段的，
+ * 再把没轮到的其余文件交给 files（先跑的那批里过了的不再跑）。都过了，整组才算过。
  * 说不清为什么没过的不重跑，整组从头跑：一个没过的测试都没认出来（失败不在测试里），有文件没交回结果（里面的测试没验证到），
- * 有没过的同名分不清。上一轮本身是只重跑的：重跑的测试又没过（retriedFailed），整组从头跑；没过的只是那次头一回跑的，接着只重跑它们。
+ * 有没过的同名分不清。上一轮本身是只重跑的：重跑的测试又没过（retriedFailed），整组从头跑；没过的只是那次头一回跑的，接着只跑它们和又没跑到的。
  */
 function rerunFailed(repo: Repo, previous: PaceRun, files: string, env: Record<string, string>, resultsPath: string): FullPart | undefined {
   const stoppedAt = previous.steps?.at(-1)?.name
@@ -124,16 +124,22 @@ function rerunFailed(repo: Repo, previous: PaceRun, files: string, env: Record<s
   const failed = previous.failed ?? []
   if (!rest || failed.length === 0 || previous.notRun?.length || previous.unclearFailures) return undefined
   if (previous.rerunOf && retriedFailed(repo, previous)) return undefined
-  const targets = [...new Set(failed.map(test => (test.line === undefined ? test.file : `${test.file}:${test.line}`)))]
+  const failedTargets = [...new Set(failed.map(test => (test.line === undefined ? test.file : `${test.file}:${test.line}`)))]
+  // 有的测试没跑到、同一个文件里别的跑到了的（Playwright 的 serial 模式、提前停下），不在 notRun 里
+  const known = new Set([...failedTargets, ...rest])
+  const unreached = (previous.unverified ?? []).filter(target => !known.has(target))
+  const targets = [...failedTargets, ...unreached]
   const step = (name: string, what: string, args: string[]): FullStep => ({ kind: 'tests', name, title: `${name}（${what}）`, header: `${name}（${what}）：${files}`, command: files, args })
-  const retry = `只重跑上一轮没过的 ${failed.length} 个测试`
+  const retry = `只重跑上一轮没过的 ${failed.length} 个测试${unreached.length > 0 ? `、没跑到的 ${unreached.length} 个` : ''}`
   const steps = rest.length > 0 ? [step(FIRST_STEP, retry, targets), step(TESTS_STEP, `上一轮没跑到的其余 ${rest.length} 个文件`, rest)] : [step(TESTS_STEP, retry, targets)]
   return {
     steps,
     summary:
       rest.length > 0
-        ? `上一轮整组（${when(previous.startedAt)}）在同一份代码上停在先跑的测试，这次只重跑了那时没过的 ${failed.length} 个测试、跑了没跑到的其余 ${rest.length} 个文件`
-        : `上一轮整组（${when(previous.startedAt)}）在同一份代码上只有 ${failed.length} 个测试没过，这次只重跑了它们`,
+        ? `上一轮整组（${when(previous.startedAt)}）在同一份代码上停在先跑的测试，这次只重跑了那时没过的 ${failed.length} 个测试、跑了没跑到的${unreached.length > 0 ? ` ${unreached.length} 个测试和` : ''}其余 ${rest.length} 个文件`
+        : unreached.length > 0
+          ? `上一轮整组（${when(previous.startedAt)}）在同一份代码上有 ${failed.length} 个测试没过、${unreached.length} 个没跑到，这次只跑了它们`
+          : `上一轮整组（${when(previous.startedAt)}）在同一份代码上只有 ${failed.length} 个测试没过，这次只重跑了它们`,
     env,
     excuse: record => failureExcuse(record as PaceRun),
     finish(failedStep) {
@@ -144,9 +150,12 @@ function rerunFailed(repo: Repo, previous: PaceRun, files: string, env: Record<s
       const text = unreportedText(files, silent, reached(results).length, failedStep !== undefined)
       const passed = new Set(results.filter(test => test.status === 'passed').map(testKey))
       const missed = failed.filter(test => !passed.has(testKey(test)))
+      const ran = new Set(reached(results).flatMap(test => [test.file, `${test.file}:${test.line}`]))
+      const stillUnreached = unreached.filter(target => !ran.has(target))
       const problems: string[] = []
       if (failedStep === undefined && text) problems.push(text)
       if (failedStep === undefined && missed.length) problems.push(`上一轮没过的这些测试这次没交回通过的结果：${describeTests(missed)}。`)
+      if (failedStep === undefined && stillUnreached.length) problems.push(`上一轮没跑到的这些测试这次还是没跑到：${someOf(stillUnreached, '个')}。`)
       const unverified = failedStep === undefined ? [] : unverifiedTargets(results, silent, failedStep === FIRST_STEP ? rest : [])
       const unrelated = failedStep === TESTS_STEP && rest.length > 0 ? unrelatedNote(results, rest) : undefined
       return {

@@ -25,7 +25,7 @@ import {
 /** 这个模块跑的命令的记录：fast、files，和整组（full，底座跑的，带着这个模块加的字段）。 */
 export interface PaceRun extends RunRecord {
   kind: CommandKey
-  /** files 命令的参数：测试文件，或 文件:行号。整组只重跑上一轮没过的测试时，是交给 files 的那些（没过的测试，和上一轮停下没跑到的文件）。 */
+  /** files 命令的参数：测试文件，或 文件:行号。整组只重跑上一轮没过的测试时，是交给 files 的那些（没过的、没跑到的测试，和上一轮停下没轮到的文件）。 */
   files?: string[]
   /** 整组：tests 规则找到、交给 files 跑的测试文件数。 */
   tests?: number
