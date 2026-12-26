@@ -3,11 +3,11 @@
 
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { before, describe, test } from 'node:test'
-import { BIN, BIN_DIR, commit, ENV, reported, runs, sh, tempDir, testpace, type Result } from './helpers.ts'
+import { BIN, BIN_DIR, commit, ENV, reported, runs, sh, tempDir, testpace, type Result, withoutLayermap } from './helpers.ts'
 
 const PLAYWRIGHT = dirname(createRequire(import.meta.url).resolve('@playwright/test/package.json'))
 
@@ -256,6 +256,64 @@ describe('由 testpace files、整组起的 Playwright：选中了却没跑到�
     const record = runs(repo).at(-1)!
     assert.equal(record.kind, 'full')
     assert.deepEqual(record.notRun, ['e2e/tests/ok.spec.mjs', 'e2e/tests/serial.spec.mjs'])
+  })
+
+  describe('整组停下时文件里有没跑到的测试（serial 里前面的没过），代码不改再跑整组', () => {
+    /** 项目里的 serial 文件换成：各测试数自己第几次跑（从 0 数），failOn 里写的那几次没过。calls 是各测试实际跑了几次。 */
+    const flipProject = (failOn: Record<string, number[]>): { repo: string; calls: (name: string) => number } => {
+      const repo = project()
+      const counts = tempDir('testpace-unreached-')
+      const body = (name: string): string => `test('${name}', () => { const n = existsSync('${counts}/${name}') ? Number(readFileSync('${counts}/${name}', 'utf8')) : 0; writeFileSync('${counts}/${name}', String(n + 1)); expect(${JSON.stringify(failOn[name] ?? [])}).not.toContain(n) })`
+      const lines = ["import { expect, test } from '@playwright/test'", "import { existsSync, readFileSync, writeFileSync } from 'node:fs'", "test.describe.configure({ mode: 'serial' })", body('前'), body('后')]
+      rmSync(join(repo, 'e2e/tests/a-fail.spec.mjs'))
+      writeFileSync(join(repo, 'e2e/tests/serial.spec.mjs'), `${lines.join('\n')}\n`)
+      return { repo, calls: name => (existsSync(join(counts, name)) ? Number(readFileSync(join(counts, name), 'utf8')) : 0) }
+    }
+    // 没有 layermap：先跑的测试只有上一轮没过的
+    const bare = withoutLayermap(env)
+    const FRONT = 'e2e/tests/serial.spec.mjs:4'
+    const BACK = 'e2e/tests/serial.spec.mjs:5'
+
+    test('没跑到的和没过的一起跑，都过了才算整组通过；输出说清带上了几个没跑到的', () => {
+      const { repo, calls } = flipProject({ 前: [0] })
+      const first = testpace(repo, ['full'], bare)
+      assert.equal(first.code, 1, first.out)
+      assert.equal(calls('后'), 0)
+      assert.ok(first.out.includes('代码不改再跑一次 testpace full，只跑：全部测试（只重跑上一轮没过的 1 个测试、没跑到的 1 个）；'), first.out)
+
+      const second = testpace(repo, ['full'], bare)
+      assert.equal(second.code, 0, second.out)
+      assert.deepEqual([calls('前'), calls('后')], [2, 1])
+      assert.deepEqual(runs(repo).at(-1)!.files, [FRONT, BACK])
+      assert.match(second.out, /在同一份代码上有 1 个测试没过、1 个没跑到，这次只跑了它们/)
+    })
+
+    test('没跑到的这次头一回跑就没过：整组不过；接着再跑只重跑它', () => {
+      const { repo, calls } = flipProject({ 前: [0], 后: [0] })
+      assert.equal(testpace(repo, ['full'], bare).code, 1)
+      const second = testpace(repo, ['full'], bare)
+      assert.equal(second.code, 1, second.out)
+      assert.deepEqual(runs(repo).at(-1)!.failed, [{ file: 'e2e/tests/serial.spec.mjs', line: 5, name: '后' }])
+
+      const third = testpace(repo, ['full'], bare)
+      assert.equal(third.code, 0, third.out)
+      assert.deepEqual(runs(repo).at(-1)!.files, [BACK])
+      assert.deepEqual([calls('前'), calls('后')], [2, 2])
+    })
+
+    test('停在先跑的测试那段的：先跑的那段带上没跑到的，再跑没轮到的其余文件', () => {
+      const { repo, calls } = flipProject({ 前: [0, 1] })
+      assert.equal(testpace(repo, ['full'], bare).code, 1)
+      writeFileSync(join(repo, 'extra.mjs'), 'export const x = 1\n')
+      const stopped = testpace(repo, ['full'], bare)
+      assert.equal(stopped.code, 1, stopped.out)
+      assert.ok(stopped.out.includes('只跑：先跑的测试（只重跑上一轮没过的 1 个测试、没跑到的 1 个）、全部测试（上一轮没跑到的其余 1 个文件）；'), stopped.out)
+
+      const again = testpace(repo, ['full'], bare)
+      assert.equal(again.code, 0, again.out)
+      assert.deepEqual(runs(repo).at(-1)!.files, [FRONT, BACK, 'e2e/tests/ok.spec.mjs'])
+      assert.deepEqual([calls('前'), calls('后')], [3, 1])
+    })
   })
 
   test('同一个测试的几份拷贝（repeat-each）有的跑了、有的没跑到：按跑了的那份算，过了的、跳过的都不点名没跑到', () => {
